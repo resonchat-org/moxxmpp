@@ -1,6 +1,3 @@
-import 'package:moxlib/moxlib.dart';
-
-import 'package:moxxmpp/src/jid.dart';
 import 'package:moxxmpp/src/managers/base.dart';
 import 'package:moxxmpp/src/managers/data.dart';
 import 'package:moxxmpp/src/managers/handlers.dart';
@@ -58,10 +55,12 @@ class LanguageTranslation {
   final bool reviewed;
 }
 
-/// XEP-0171 payload read from an incoming message.
+/// XEP-0171 Direct Translation payload read from an incoming message.
 ///
 /// [sourceBody] is the original text (the body that is not a destination
 /// language). Nothing here is written onto a stanza this client sends.
+///
+/// IQ discovery / request / response (§4.2–4.3) are not implemented.
 class LangTransData implements StanzaHandlerExtension {
   const LangTransData({
     required this.translations,
@@ -136,140 +135,6 @@ class LangTransData implements StanzaHandlerExtension {
       sourceBody: sourceBody,
     );
   }
-}
-
-/// One language pairing advertised by a translation provider.
-class TranslationLanguagePair {
-  const TranslationLanguagePair({
-    required this.sourceLang,
-    required this.destinationLang,
-    this.engine,
-    this.pivotable = false,
-    this.dictionary,
-    this.jid,
-  });
-
-  final String sourceLang;
-  final String destinationLang;
-  final String? engine;
-  final bool pivotable;
-  final String? dictionary;
-  final String? jid;
-
-  /// Reads `<item/>` children of a `urn:xmpp:langtrans:items` query.
-  static List<TranslationLanguagePair> fromQuery(XMLNode query) {
-    final items = <TranslationLanguagePair>[];
-    for (final child in query.findTags('item')) {
-      final source = _attr(child, 'source_lang');
-      final destination = _attr(child, 'destination_lang');
-      if (source == null || destination == null) continue;
-      items.add(
-        TranslationLanguagePair(
-          sourceLang: xmppLanguagePrimary(source),
-          destinationLang: xmppLanguagePrimary(destination),
-          engine: _attr(child, 'engine'),
-          pivotable: _flag(child.attributes['pivotable']),
-          dictionary: _attr(child, 'dictionary'),
-          jid: _attr(child, 'jid'),
-        ),
-      );
-    }
-    return items;
-  }
-}
-
-/// One translation returned in an IQ result. The text is the element's body.
-class RequestedTranslation {
-  const RequestedTranslation({
-    required this.destinationLang,
-    required this.text,
-    this.sourceLang,
-    this.engine,
-    this.dictionary,
-  });
-
-  final String destinationLang;
-  final String text;
-  final String? sourceLang;
-  final String? engine;
-  final String? dictionary;
-}
-
-/// IQ result for a translation request (XEP-0171 §4.3).
-class TranslationResponse {
-  const TranslationResponse({
-    required this.translations,
-    this.sourceLang,
-    this.sourceText,
-  });
-
-  final List<RequestedTranslation> translations;
-  final String? sourceLang;
-  final String? sourceText;
-
-  /// Reads `<x xmlns='urn:xmpp:langtrans'/>` on an IQ result.
-  ///
-  /// Returns null when the element is absent or no `<translation/>` has text.
-  static TranslationResponse? fromStanza(XMLNode stanza) {
-    final x = stanza.firstTag('x', xmlns: langtransXmlns);
-    if (x == null) return null;
-    final source = x.firstTag('source');
-    final items = <RequestedTranslation>[];
-    for (final child in x.findTags('translation')) {
-      final dest = _attr(child, 'destination_lang');
-      final text = child.innerText().trim();
-      if (dest == null || text.isEmpty) continue;
-      final sourceLang = _attr(child, 'source_lang');
-      items.add(
-        RequestedTranslation(
-          destinationLang: xmppLanguagePrimary(dest),
-          text: text,
-          sourceLang: sourceLang == null
-              ? null
-              : xmppLanguagePrimary(sourceLang),
-          engine: _attr(child, 'engine'),
-          dictionary: _attr(child, 'dictionary'),
-        ),
-      );
-    }
-    if (items.isEmpty) return null;
-    final sourceLang = source == null ? null : _attr(source, 'xml:lang');
-    return TranslationResponse(
-      translations: items,
-      sourceLang: sourceLang == null ? null : xmppLanguagePrimary(sourceLang),
-      sourceText: source?.innerText(),
-    );
-  }
-}
-
-/// `<x/>` for an IQ get that asks a provider to translate [text].
-XMLNode translationRequestElement({
-  required String text,
-  required String destinationLang,
-  String? sourceLang,
-  String? dictionary,
-}) {
-  final source = xmppLanguagePrimary(sourceLang ?? '');
-  final destination = xmppLanguagePrimary(destinationLang);
-  final dict = dictionary?.trim() ?? '';
-  return XMLNode.xmlns(
-    tag: 'x',
-    xmlns: langtransXmlns,
-    children: [
-      XMLNode(
-        tag: 'source',
-        text: text,
-        attributes: {if (source.isNotEmpty) 'xml:lang': source},
-      ),
-      XMLNode(
-        tag: 'translation',
-        attributes: {
-          'destination_lang': destination,
-          if (dict.isNotEmpty) 'dictionary': dict,
-        },
-      ),
-    ],
-  );
 }
 
 class _Hint {
@@ -364,8 +229,10 @@ String? _sourceLangOf(List<XMLNode> bodies, List<String> destinations) {
   return null;
 }
 
-/// Asks remote translation providers for a translation. Does not advertise
-/// this client as a provider, and does not answer translation requests.
+/// Parses XEP-0171 Direct Translation on incoming messages.
+///
+/// Does not advertise as a provider, does not answer translation IQs, and
+/// does not send discovery or translation requests.
 class LanguageTranslationManager extends XmppManagerBase {
   LanguageTranslationManager() : super(languageTranslationManager);
 
@@ -396,67 +263,4 @@ class LanguageTranslationManager extends XmppManagerBase {
     }
     return state;
   }
-
-  /// `urn:xmpp:langtrans:items` on [entity].
-  Future<Result<StanzaError, List<TranslationLanguagePair>>> queryItems(
-    JID entity,
-  ) async {
-    final stanza = await getAttributes().sendStanza(
-      StanzaDetails(
-        Stanza.iq(
-          to: entity.toString(),
-          type: 'get',
-          children: [XMLNode.xmlns(tag: 'query', xmlns: langtransItemsXmlns)],
-        ),
-        shouldEncrypt: false,
-      ),
-    );
-    return _pairsFrom(stanza);
-  }
-
-  /// IQ get asking [provider] to translate [text] into [destinationLang].
-  Future<Result<StanzaError, TranslationResponse>> requestTranslation(
-    JID provider, {
-    required String text,
-    required String destinationLang,
-    String? sourceLang,
-    String? dictionary,
-  }) async {
-    final stanza = await getAttributes().sendStanza(
-      StanzaDetails(
-        Stanza.iq(
-          to: provider.toString(),
-          type: 'get',
-          children: [
-            translationRequestElement(
-              text: text,
-              sourceLang: sourceLang,
-              destinationLang: destinationLang,
-              dictionary: dictionary,
-            ),
-          ],
-        ),
-        shouldEncrypt: false,
-      ),
-    );
-    if (stanza == null) {
-      return Result(UnknownStanzaError());
-    }
-    if (stanza.attributes['type'] == 'error') {
-      return Result(StanzaError.fromXMLNode(stanza) ?? UnknownStanzaError());
-    }
-    final parsed = TranslationResponse.fromStanza(stanza);
-    if (parsed == null) return Result(UnknownStanzaError());
-    return Result(parsed);
-  }
-}
-
-Result<StanzaError, List<TranslationLanguagePair>> _pairsFrom(XMLNode? stanza) {
-  if (stanza == null) return Result(UnknownStanzaError());
-  if (stanza.attributes['type'] == 'error') {
-    return Result(StanzaError.fromXMLNode(stanza) ?? UnknownStanzaError());
-  }
-  final query = stanza.firstTag('query', xmlns: langtransItemsXmlns);
-  if (query == null) return Result(UnknownStanzaError());
-  return Result(TranslationLanguagePair.fromQuery(query));
 }
