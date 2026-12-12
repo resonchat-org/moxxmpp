@@ -66,194 +66,61 @@ void main() {
     expect(quote.body, '> Hello world\nHow are you doing?');
   });
 
-  test('Test parsing a reply without fallback', () async {
-    final fakeSocket = StubTCPSocket([
-      StringExpectation(
-        "<stream:stream xmlns='jabber:client' version='1.0' xmlns:stream='http://etherx.jabber.org/streams' to='test.server' from='polynomdivision@test.server' xml:lang='en'>",
-        '''
-<stream:stream
-    xmlns="jabber:client"
-    version="1.0"
-    xmlns:stream="http://etherx.jabber.org/streams"
-    from="test.server"
-    xml:lang="en">
-  <stream:features xmlns="http://etherx.jabber.org/streams">
-    <mechanisms xmlns="urn:ietf:params:xml:ns:xmpp-sasl">
-      <mechanism>PLAIN</mechanism>
-    </mechanisms>
-  </stream:features>''',
-      ),
-      StringExpectation(
-        "<auth xmlns='urn:ietf:params:xml:ns:xmpp-sasl' mechanism='PLAIN'>AHBvbHlub21kaXZpc2lvbgBhYWFh</auth>",
-        '<success xmlns="urn:ietf:params:xml:ns:xmpp-sasl" />',
-      ),
-      StringExpectation(
-        "<stream:stream xmlns='jabber:client' version='1.0' xmlns:stream='http://etherx.jabber.org/streams' to='test.server' from='polynomdivision@test.server' xml:lang='en'>",
-        '''
-<stream:stream
-    xmlns="jabber:client"
-    version="1.0"
-    xmlns:stream="http://etherx.jabber.org/streams"
-    from="test.server"
-    xml:lang="en">
-  <stream:features xmlns="http://etherx.jabber.org/streams">
-    <bind xmlns="urn:ietf:params:xml:ns:xmpp-bind">
-      <required/>
-    </bind>
-    <session xmlns="urn:ietf:params:xml:ns:xmpp-session">
-      <optional/>
-    </session>
-    <csi xmlns="urn:xmpp:csi:0"/>
-    <sm xmlns="urn:xmpp:sm:3"/>
-  </stream:features>
-''',
-      ),
-      StanzaExpectation(
-        '<iq xmlns="jabber:client" type="set" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"/></iq>',
-        '<iq xmlns="jabber:client" type="result" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"><jid>polynomdivision@test.server/MU29eEZn</jid></bind></iq>',
-        ignoreId: true,
-      ),
-    ]);
-    final conn =
-        XmppConnection(
-            TestingReconnectionPolicy(),
-            AlwaysConnectedConnectivityManager(),
-            ClientToServerNegotiator(),
-            fakeSocket,
-          )
-          ..connectionSettings = ConnectionSettings(
-            jid: JID.fromString('polynomdivision@test.server'),
-            password: 'aaaa',
-          );
-    await conn.registerManagers([MessageManager(), MessageRepliesManager()]);
-    await conn.registerFeatureNegotiators([
-      SaslPlainNegotiator(),
-      ResourceBindingNegotiator(),
-    ]);
-    await conn.connect(
-      shouldReconnect: false,
-      enableReconnectOnSuccess: false,
-      waitUntilLogin: true,
-    );
-
-    MessageEvent? messageEvent;
-    conn.asBroadcastStream().listen((event) {
-      if (event is MessageEvent) {
-        messageEvent = event;
-      }
-    });
-
-    // Send the fake message
-    fakeSocket.injectRawXml('''
-<message id="aaaaaaaaa" from="user@example.org" to="polynomdivision@test.server/abc123" type="chat">
-  <body>Great idea!</body>
-  <reply to='anna@example.com/tablet' id='message-id1' xmlns='urn:xmpp:reply:0' />
-</message>
-''');
-
-    await Future<void>.delayed(const Duration(seconds: 2));
-    final reply = messageEvent!.extensions.get<ReplyData>()!;
-    expect(reply.withoutFallback, 'Great idea!');
-    expect(reply.id, 'message-id1');
-    expect(reply.jid, JID.fromString('anna@example.com/tablet'));
-    expect(reply.start, null);
-    expect(reply.end, null);
+  test('wire offsets count Unicode code points and reject invalid ranges', () {
+    final quote = QuoteData.fromBodies('🌍', '你好');
+    expect(quote.fallbackLength, 4);
+    expect(ReplyData.fromQuoteData('id', quote).withoutFallback, '你好');
+    for (final range in [(-1, 1), (1, 0), (0, 100)]) {
+      expect(
+        ReplyData(
+          'id',
+          body: 'ok',
+          start: range.$1,
+          end: range.$2,
+        ).withoutFallback,
+        'ok',
+      );
+    }
   });
 
-  test('Test parsing a reply with a fallback', () async {
-    final fakeSocket = StubTCPSocket([
-      StringExpectation(
-        "<stream:stream xmlns='jabber:client' version='1.0' xmlns:stream='http://etherx.jabber.org/streams' to='test.server' from='polynomdivision@test.server' xml:lang='en'>",
-        '''
-<stream:stream
-    xmlns="jabber:client"
-    version="1.0"
-    xmlns:stream="http://etherx.jabber.org/streams"
-    from="test.server"
-    xml:lang="en">
-  <stream:features xmlns="http://etherx.jabber.org/streams">
-    <mechanisms xmlns="urn:ietf:params:xml:ns:xmpp-sasl">
-      <mechanism>PLAIN</mechanism>
-    </mechanisms>
-  </stream:features>''',
-      ),
-      StringExpectation(
-        "<auth xmlns='urn:ietf:params:xml:ns:xmpp-sasl' mechanism='PLAIN'>AHBvbHlub21kaXZpc2lvbgBhYWFh</auth>",
-        '<success xmlns="urn:ietf:params:xml:ns:xmpp-sasl" />',
-      ),
-      StringExpectation(
-        "<stream:stream xmlns='jabber:client' version='1.0' xmlns:stream='http://etherx.jabber.org/streams' to='test.server' from='polynomdivision@test.server' xml:lang='en'>",
-        '''
-<stream:stream
-    xmlns="jabber:client"
-    version="1.0"
-    xmlns:stream="http://etherx.jabber.org/streams"
-    from="test.server"
-    xml:lang="en">
-  <stream:features xmlns="http://etherx.jabber.org/streams">
-    <bind xmlns="urn:ietf:params:xml:ns:xmpp-bind">
-      <required/>
-    </bind>
-    <session xmlns="urn:ietf:params:xml:ns:xmpp-session">
-      <optional/>
-    </session>
-    <csi xmlns="urn:xmpp:csi:0"/>
-    <sm xmlns="urn:xmpp:sm:3"/>
-  </stream:features>
-''',
-      ),
-      StanzaExpectation(
-        '<iq xmlns="jabber:client" type="set" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"/></iq>',
-        '<iq xmlns="jabber:client" type="result" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"><jid>polynomdivision@test.server/MU29eEZn</jid></bind></iq>',
-        ignoreId: true,
-      ),
-    ]);
-    final conn =
-        XmppConnection(
-            TestingReconnectionPolicy(),
-            AlwaysConnectedConnectivityManager(),
-            ClientToServerNegotiator(),
-            fakeSocket,
-          )
-          ..connectionSettings = ConnectionSettings(
-            jid: JID.fromString('polynomdivision@test.server'),
-            password: 'aaaa',
-          );
-    await conn.registerManagers([MessageManager(), MessageRepliesManager()]);
-    await conn.registerFeatureNegotiators([
-      SaslPlainNegotiator(),
-      ResourceBindingNegotiator(),
-    ]);
-    await conn.connect(
-      shouldReconnect: false,
-      enableReconnectOnSuccess: false,
-      waitUntilLogin: true,
-    );
-
-    MessageEvent? messageEvent;
-    conn.asBroadcastStream().listen((event) {
-      if (event is MessageEvent) {
-        messageEvent = event;
-      }
+  for (final fallback in [false, true]) {
+    test('receive reply with reference and fallback=$fallback', () async {
+      final settings = ConnectionSettings(
+        jid: JID.fromString('user@test.server'),
+        password: 'test',
+      );
+      final socket = StubTCPSocket(
+        buildAuthenticatedPlay(settings).take(4).toList(),
+      );
+      final conn = XmppConnection(
+        TestingReconnectionPolicy(),
+        AlwaysConnectedConnectivityManager(),
+        ClientToServerNegotiator(),
+        socket,
+      )..connectionSettings = settings;
+      await conn.registerManagers([MessageManager(), MessageRepliesManager()]);
+      await conn.registerFeatureNegotiators([
+        SaslPlainNegotiator(),
+        ResourceBindingNegotiator(),
+      ]);
+      await conn.connect(waitUntilLogin: true);
+      final event = conn.asBroadcastStream().firstWhere(
+        (e) => e is MessageEvent,
+      );
+      final prefix = fallback ? '> 🌍\n' : '';
+      socket.injectRawXml('''
+<message from="anna@example.com/tablet" type="chat">
+  <body>${prefix}Great idea!</body>
+  <reply to="anna@example.com/tablet" id="message-id1" xmlns="$replyXmlns"/>
+  <fallback xmlns="$fallbackIndicationXmlns" for="unrelated"><body start="0" end="1"/></fallback>
+  ${fallback ? '<fallback xmlns="$fallbackIndicationXmlns" for="$replyXmlns"><body start="0" end="4"/></fallback>' : ''}
+</message>''');
+      final reply = (await event as MessageEvent).extensions.get<ReplyData>()!;
+      expect(reply.withoutFallback, 'Great idea!');
+      expect(reply.id, 'message-id1');
+      expect(reply.jid, JID.fromString('anna@example.com/tablet'));
+      expect(reply.start, fallback ? 0 : null);
+      expect(reply.end, fallback ? 4 : null);
     });
-
-    // Send the fake message
-    fakeSocket.injectRawXml('''
-<message id="aaaaaaaaa" from="user@example.org" to="polynomdivision@test.server/abc123" type="chat">
-  <body>> Anna wrote:\n> We should bake a cake\nGreat idea!</body>
-  <reply to='anna@example.com/laptop' id='message-id1' xmlns='urn:xmpp:reply:0' />
-  <fallback xmlns='urn:xmpp:fallback:0' for='urn:xmpp:reply:0'>
-    <body start="0" end="38" />
-  </fallback>
-</message>
-''');
-
-    await Future<void>.delayed(const Duration(seconds: 2));
-    final reply = messageEvent!.extensions.get<ReplyData>()!;
-    expect(reply.withoutFallback, 'Great idea!');
-    expect(reply.id, 'message-id1');
-    expect(reply.jid, JID.fromString('anna@example.com/laptop'));
-    expect(reply.start, 0);
-    expect(reply.end, 38);
-  });
+  }
 }

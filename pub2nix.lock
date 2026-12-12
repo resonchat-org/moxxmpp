@@ -311,15 +311,6 @@ packages:
     source: hosted
     version: 1.0.2
     sha256: 1dr3qikzvp10q1saka7azki5gk2kkf2v7k9wfqjsyxmza2zlv896
-  moxlib:
-    dependency: direct main
-    description:
-      name: moxlib
-      url: https://git.polynom.me/api/packages/Moxxy/pub/
-    archive_url: https://git.polynom.me/moxxy/-/packages/pub/moxlib/0.1.5/files/57
-    source: hosted
-    version: 0.1.5
-    sha256: 1j52xglpwy8c7dbylc3f6vrh0p52xhhwqs4h0qcqk8c1rvjn5czq
   node_preamble:
     dependency: transitive
     description:

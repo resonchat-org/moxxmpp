@@ -371,16 +371,6 @@ packages:
     sha256: 1dha9z64bsz8xhi0p62vmlyikr8xwbdlrw90hxghmm3rdgd9h25w
     source: hosted
     version: 1.0.4
-  moxlib:
-    archive_url: https://git.polynom.me/api/packages/moxxy/pub/api/packages/moxlib/files/0.2.0.tar.gz
-    dependency: direct main
-    description:
-      name: moxlib
-      sha256: 2a76a632d23ea73906964cee4463352995e40199036162217ea323a6c3846e73
-      url: https://git.polynom.me/api/packages/Moxxy/pub/
-    sha256: 1qaacmcqhq33grn2nq8sn23ki62dcmw0fqy589xm1zv6w0pzfmsk
-    source: hosted
-    version: 0.2.0
   node_preamble:
     archive_url: https://pub.dartlang.org/packages/node_preamble/versions/2.0.2.tar.gz
     dependency: transitive

@@ -64,10 +64,7 @@ class XMLNode {
       return XMLNode(
         tag: tag,
         attributes: attributes,
-        children: element.childElements
-            .toList()
-            .map(XMLNode.fromXmlElement)
-            .toList(),
+        children: element.childElements.map(XMLNode.fromXmlElement).toList(),
       );
     }
   }
@@ -100,7 +97,7 @@ class XMLNode {
           if (value is String) {
             return "$key='${_escapeAttribute(value)}'";
           } else {
-            return '$key=$value';
+            return "$key='$value'";
           }
         })
         .join(' ');

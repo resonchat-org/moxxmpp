@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:math';
+import 'dart:collection';
 
 import 'package:meta/meta.dart';
 import 'package:synchronized/synchronized.dart';
@@ -23,6 +23,14 @@ import 'package:moxxmpp/src/xeps/xep_0198/state.dart';
 import 'package:moxxmpp/src/xeps/xep_0198/types.dart';
 
 const xmlUintMax = 4294967296; // 2**32
+
+/// XEP-0198 uses an unsigned 32-bit decimal counter.
+int? handledCount(XMLNode node) {
+  final raw = node.attributes['h'];
+  if (raw is! String) return null;
+  final h = int.tryParse(raw, radix: 10);
+  return h != null && h >= 0 && h < xmlUintMax ? h : null;
+}
 
 typedef StanzaAckedCallback = bool Function(Stanza stanza);
 
@@ -56,36 +64,20 @@ class StreamManagementManager extends XmppManagerBase {
   /// The timer to see if the connection timed out
   Timer? _ackTimer;
 
-  /// Counts how many acks we're waiting for
-  int _pendingAcks = 0;
-
-  /// Lock for both [_lastAckTimestamp] and [_pendingAcks].
-  final Lock _ackLock = Lock();
+  // An IQ or presence increments c2s without requesting an ack. Track only
+  // the sequence numbers for which we actually sent <r/>.
+  final Queue<int> _pendingAcks = Queue<int>();
 
   /// Functions for testing
   @visibleForTesting
   Map<int, SMQueueEntry> getUnackedStanzas() => _unackedStanzas;
 
   @visibleForTesting
-  Future<int> getPendingAcks() async {
-    var acks = 0;
-
-    await _ackLock.synchronized(() async {
-      acks = _pendingAcks;
-    });
-
-    return acks;
-  }
+  Future<int> getPendingAcks() async => _pendingAcks.length;
 
   @override
   Future<void> onData() async {
-    // The ack timer does not matter if we are currently in the middle of receiving
-    // data.
-    await _ackLock.synchronized(() {
-      if (_pendingAcks > 0) {
-        _resetAckTimer();
-      }
-    });
+    if (_pendingAcks.isNotEmpty) _resetAckTimer();
   }
 
   /// Called when a stanza has been acked to decide whether we should trigger a
@@ -124,17 +116,12 @@ class StreamManagementManager extends XmppManagerBase {
   /// Resets the state such that a resumption is no longer possible without creating
   /// a new session. Primarily useful for clearing the state after disconnecting
   Future<void> resetState() async {
-    await setState(
-      _state.copyWith(
-        c2s: 0,
-        s2c: 0,
-        streamResumptionLocation: null,
-        streamResumptionId: null,
-      ),
-    );
-
-    await _ackLock.synchronized(() async {
-      _pendingAcks = 0;
+    _disableStreamManagement();
+    _streamResumed = false;
+    await _stateLock.synchronized(() async {
+      _unackedStanzas.clear();
+      _state = const StreamManagementState(0, 0);
+      await commitState();
     });
   }
 
@@ -174,22 +161,19 @@ class StreamManagementManager extends XmppManagerBase {
     if (event is StreamResumedEvent) {
       _enableStreamManagement();
 
-      await _ackLock.synchronized(() async {
-        _pendingAcks = 0;
-      });
-
       await onStreamResumed(event.h);
+    } else if (event is StreamResumeFailedEvent) {
+      final h = event.h;
+      if (h != null) await _acknowledge(h);
+      await setState(const StreamManagementState(0, 0));
     } else if (event is StreamManagementEnabledEvent) {
       _enableStreamManagement();
-
-      await _ackLock.synchronized(() async {
-        _pendingAcks = 0;
-      });
 
       await setState(
         StreamManagementState(
           0,
           0,
+          resource: event.resource,
           streamResumptionId: event.id,
           streamResumptionLocation: event.location,
         ),
@@ -202,14 +186,12 @@ class StreamManagementManager extends XmppManagerBase {
         case XmppConnectionState.connected:
           // Push out all pending stanzas
           if (!_streamResumed) {
-            await _resendStanzas();
+            await _resendStanzas(resumed: false);
           }
         case XmppConnectionState.error:
         case XmppConnectionState.notConnected:
-          _stopAckTimer();
         case XmppConnectionState.connecting:
-          _stopAckTimer();
-        // NOOP
+          _disableStreamManagement();
       }
     }
   }
@@ -248,34 +230,22 @@ class StreamManagementManager extends XmppManagerBase {
   /// response has been more that [ackTimeout] in the past, declare the session dead.
   Future<void> _ackTimerCallback(Timer timer) async {
     logger.finest('Ack timer callback called');
-    final shouldTimeout = await _ackLock.synchronized(() {
-      final now = DateTime.now().millisecondsSinceEpoch;
-
-      return now - _lastAckTimestamp >= ackTimeout.inMilliseconds &&
-          _pendingAcks > 0;
-    });
-
-    logger.finest('Should timeout: $shouldTimeout');
+    final shouldTimeout =
+        timer == _ackTimer &&
+        _pendingAcks.isNotEmpty &&
+        DateTime.now().millisecondsSinceEpoch - _lastAckTimestamp >=
+            ackTimeout.inMilliseconds;
     if (shouldTimeout) {
       await handleAckTimeout();
     }
   }
 
   /// Wrapper around sending an <r /> nonza that starts the ack timeout timer.
-  Future<void> _sendAckRequest() async {
-    logger.fine('_sendAckRequest: Waiting to acquire lock...');
-    await _ackLock.synchronized(() async {
-      logger.fine('_sendAckRequest: Done...');
-
-      _pendingAcks++;
-      _startAckTimer();
-
-      logger.fine('_pendingAcks is now at $_pendingAcks (caused by <r/>)');
-
-      getAttributes().sendNonza(StreamManagementRequestNonza());
-
-      logger.fine('_sendAckRequest: Releasing lock...');
-    });
+  void _sendAckRequest(int sequence) {
+    if (!_streamManagementEnabled) return;
+    _pendingAcks.add(sequence);
+    _startAckTimer();
+    getAttributes().sendNonza(StreamManagementRequestNonza());
   }
 
   /// Resets the enablement of stream management, but __NOT__ the internal state.
@@ -283,11 +253,15 @@ class StreamManagementManager extends XmppManagerBase {
   /// stream management.
   void _disableStreamManagement() {
     _streamManagementEnabled = false;
+    _stopAckTimer();
+    _pendingAcks.clear();
     logger.finest('Stream Management disabled');
   }
 
   /// Enables support for XEP-0198 stream management
   void _enableStreamManagement() {
+    _stopAckTimer();
+    _pendingAcks.clear();
     _streamManagementEnabled = true;
     logger.finest('Stream Management enabled');
   }
@@ -295,7 +269,7 @@ class StreamManagementManager extends XmppManagerBase {
   /// Returns whether XEP-0198 stream management is enabled
   bool isStreamManagementEnabled() => _streamManagementEnabled;
 
-  /// To be called when receiving a <a /> nonza.
+  /// To be called when receiving a <r /> nonza.
   Future<bool> _handleAckRequest(XMLNode nonza) async {
     final attrs = getAttributes();
     logger.finest('Sending ack response');
@@ -309,98 +283,42 @@ class StreamManagementManager extends XmppManagerBase {
   /// Called when we receive an <a /> nonza from the server.
   /// This is a response to the question "How many of my stanzas have you handled".
   Future<bool> _handleAckResponse(XMLNode nonza) async {
-    logger.finest('Received ack');
-    final h = int.parse(nonza.attributes['h']! as String);
-
-    _lastAckTimestamp = DateTime.now().millisecondsSinceEpoch;
-    await _ackLock.synchronized(() async {
-      await _stateLock.synchronized(() async {
-        if (_pendingAcks > 0) {
-          // Prevent diff from becoming negative
-          final diff = max(_state.c2s - h, 0);
-
-          logger.finest(
-            'Setting _pendingAcks to $diff (was $_pendingAcks before): max(${_state.c2s} - $h, 0)',
-          );
-          _pendingAcks = diff;
-
-          // Reset the timer
-          if (_pendingAcks > 0) {
-            _resetAckTimer();
-          }
-        }
-
-        if (_pendingAcks == 0) {
-          _stopAckTimer();
-        }
-
-        logger.fine('_pendingAcks is now at $_pendingAcks (caused by <a/>)');
-      });
-    });
-
-    // Return early if we acked nothing.
-    // Taken from slixmpp's stream management code
-    logger.fine('_handleAckResponse: Waiting to aquire lock...');
-    await _stateLock.synchronized(() async {
-      logger.fine('_handleAckResponse: Done...');
-      if (h == _state.c2s && _unackedStanzas.isEmpty) {
-        logger.fine('_handleAckResponse: Releasing lock...');
-        return;
-      }
-
-      final attrs = getAttributes();
-      final sequences = _unackedStanzas.keys.toList()..sort();
-      for (final height in sequences) {
-        logger.finest('Unacked stanza: height $height, h $h');
-
-        // Do nothing if the ack does not concern this stanza
-        if (height > h) continue;
-
-        logger.finest('Removing stanza with height $height');
-        final entry = _unackedStanzas[height]!;
-        _unackedStanzas.remove(height);
-
-        // Create a StanzaAckedEvent if the stanza is correct
-        if (shouldTriggerAckedEvent(entry.stanza)) {
-          attrs.sendEvent(StanzaAckedEvent(entry.stanza));
-        }
-      }
-
-      if (h > _state.c2s) {
-        logger.info(
-          'C2S height jumped from ${_state.c2s} (local) to $h (remote).',
-        );
-        // ignore: cascade_invocations
-        logger.info('Proceeding with $h as local C2S counter.');
-
-        _state = _state.copyWith(c2s: h);
-        await commitState();
-      }
-
-      logger.fine('_handleAckResponse: Releasing lock...');
-    });
-
+    final h = handledCount(nonza);
+    if (h != null) await _acknowledge(h);
     return true;
   }
 
-  // Just a helper function to not increment the counters above xmlUintMax
-  Future<void> _incrementC2S() async {
-    logger.fine('_incrementC2S: Waiting to aquire lock...');
-    await _stateLock.synchronized(() async {
-      logger.fine('_incrementC2S: Done');
-      _state = _state.copyWith(c2s: _state.c2s + 1 % xmlUintMax);
-      await commitState();
-      logger.fine('_incrementC2S: Releasing lock...');
-    });
-  }
+  Future<void> _acknowledge(int h) async {
+    // Sequence numbers wrap. Within the outstanding window, a small positive
+    // modular distance means h follows the sequence, even across zero.
+    bool acknowledged(int sequence) =>
+        (h - sequence) % xmlUintMax < xmlUintMax ~/ 2;
 
-  Future<void> _incrementS2C() async {
-    logger.fine('_incrementS2C: Waiting to aquire lock...');
     await _stateLock.synchronized(() async {
-      logger.fine('_incrementS2C: Done');
-      _state = _state.copyWith(s2c: _state.s2c + 1 % xmlUintMax);
-      await commitState();
-      logger.fine('_incrementS2C: Releasing lock...');
+      _lastAckTimestamp = DateTime.now().millisecondsSinceEpoch;
+      while (_pendingAcks.isNotEmpty && acknowledged(_pendingAcks.first)) {
+        _pendingAcks.removeFirst();
+      }
+      if (_pendingAcks.isEmpty) {
+        _stopAckTimer();
+      } else {
+        _resetAckTimer();
+      }
+
+      // Insertion order is wire order, including at rollover. Only visit
+      // the acknowledged prefix instead of sorting the whole backlog.
+      final handled = _unackedStanzas.keys.takeWhile(acknowledged).toList();
+      for (final sequence in handled) {
+        final entry = _unackedStanzas.remove(sequence)!;
+        if (shouldTriggerAckedEvent(entry.stanza)) {
+          getAttributes().sendEvent(StanzaAckedEvent(entry.stanza));
+        }
+      }
+
+      if (h != _state.c2s && acknowledged(_state.c2s)) {
+        _state = _state.copyWith(c2s: h);
+        await commitState();
+      }
     });
   }
 
@@ -409,7 +327,11 @@ class StreamManagementManager extends XmppManagerBase {
     Stanza stanza,
     StanzaHandlerData state,
   ) async {
-    await _incrementS2C();
+    if (!_streamManagementEnabled) return state;
+    await _stateLock.synchronized(() async {
+      _state = _state.copyWith(s2c: (_state.s2c + 1) % xmlUintMax);
+      await commitState();
+    });
     return state;
   }
 
@@ -418,44 +340,35 @@ class StreamManagementManager extends XmppManagerBase {
     Stanza stanza,
     StanzaHandlerData state,
   ) async {
-    if (isStreamManagementEnabled()) {
-      final smData = state.extensions.get<StreamManagementData>();
-      logger.finest('Should count stanza: ${smData?.shouldCountStanza}');
-      if (smData?.shouldCountStanza ?? true) {
-        await _incrementC2S();
+    if (!_streamManagementEnabled) return state;
+    final smData = state.extensions.get<StreamManagementData>();
+    await _stateLock.synchronized(() async {
+      // Allocate the number and insert the packet in the same critical
+      // section. Another send can arrive while commitState is doing I/O.
+      final count = smData?.shouldCountStanza ?? true;
+      if (count) {
+        _state = _state.copyWith(c2s: (_state.c2s + 1) % xmlUintMax);
       }
-
-      if (smData?.exclude ?? false) {
-        return state;
+      if (!(smData?.exclude ?? false)) {
+        final sequence = smData?.queueId ?? _state.c2s;
+        _unackedStanzas[sequence] = SMQueueEntry(stanza, state.encrypted);
+        if (stanza.tag == 'message' && stanza.id != null) {
+          _sendAckRequest(sequence);
+        }
       }
-
-      int queueId;
-      if (smData?.queueId != null) {
-        logger.finest('Reusing queue id ${smData!.queueId}');
-        queueId = smData.queueId!;
-      } else {
-        queueId = await _stateLock.synchronized(() => _state.c2s);
-      }
-
-      _unackedStanzas[queueId] = SMQueueEntry(
-        stanza,
-        // Prevent an E2EE message being encrypted again
-        state.encrypted,
-      );
-      // Conversations only sends <r/> after outbound *messages* (plus
-      // enable/resume/ping). Requesting ack after every IQ/presence doubles
-      // nonza traffic during connect bursts and looks spammy.
-      if (stanza.tag == 'message' && stanza.id != null) {
-        await _sendAckRequest();
-      }
-    }
-
+      if (count) await commitState();
+    });
     return state;
   }
 
-  Future<void> _resendStanzas() async {
+  Future<void> _resendStanzas({required bool resumed}) async {
     final queueCopy = _unackedStanzas.entries.toList();
+    // After a failed resume, the new stream starts its own sequence at 1.
+    if (!resumed) _unackedStanzas.clear();
     for (final entry in queueCopy) {
+      // IQ actions and presence belong to the previous binding. Only
+      // messages can be retried as part of a newly bound stream.
+      if (!resumed && entry.value.stanza.tag != 'message') continue;
       logger.finest(
         'Resending ${entry.value.stanza.tag} with id ${entry.value.stanza.attributes["id"]}',
       );
@@ -463,11 +376,13 @@ class StreamManagementManager extends XmppManagerBase {
         StanzaDetails(
           entry.value.stanza,
           postSendExtensions: TypedMap<StanzaHandlerExtension>.fromList([
-            StreamManagementData(false, entry.key),
+            StreamManagementData(false, resumed ? entry.key : null),
           ]),
           awaitable: false,
+          addId: false,
           // Prevent an E2EE message being encrypted again
           encrypted: entry.value.encrypted,
+          shouldEncrypt: false,
         ),
       );
     }
@@ -477,14 +392,14 @@ class StreamManagementManager extends XmppManagerBase {
   @visibleForTesting
   Future<void> onStreamResumed(int h) async {
     _streamResumed = true;
-    await _handleAckResponse(StreamManagementAckNonza(h));
+    await _acknowledge(h);
 
     // Retransmit the rest of the queue
-    await _resendStanzas();
+    await _resendStanzas(resumed: true);
   }
 
   /// Pings the connection open by send an ack request
   void sendAckRequestPing() {
-    _sendAckRequest();
+    _sendAckRequest(_state.c2s);
   }
 }

@@ -1,6 +1,5 @@
 import 'package:collection/collection.dart';
 import 'package:logging/logging.dart';
-import 'package:moxlib/moxlib.dart';
 
 import 'package:moxxmpp/src/events.dart';
 import 'package:moxxmpp/src/managers/namespaces.dart';
@@ -8,8 +7,9 @@ import 'package:moxxmpp/src/namespaces.dart';
 import 'package:moxxmpp/src/negotiators/namespaces.dart';
 import 'package:moxxmpp/src/negotiators/negotiator.dart';
 import 'package:moxxmpp/src/stringxml.dart';
+import 'package:moxxmpp/src/util/result.dart';
+import 'package:moxxmpp/src/xeps/xep_0198/errors.dart';
 import 'package:moxxmpp/src/xeps/xep_0198/nonzas.dart';
-import 'package:moxxmpp/src/xeps/xep_0198/state.dart';
 import 'package:moxxmpp/src/xeps/xep_0198/xep_0198.dart';
 import 'package:moxxmpp/src/xeps/xep_0352.dart';
 import 'package:moxxmpp/src/xeps/xep_0386.dart';
@@ -105,16 +105,12 @@ class StreamManagementNegotiator extends Sasl2FeatureNegotiator
     }
   }
 
-  Future<void> _onStreamResumptionFailed() async {
-    await attributes.sendEvent(StreamResumeFailedEvent());
-    final sm = attributes.getManagerById<StreamManagementManager>(smManager)!;
-
-    // We have to do this because we otherwise get a stanza stuck in the queue,
-    // thus spamming the server on every <a /> nonza we receive.
-    // ignore: cascade_invocations
-    await sm.setState(const StreamManagementState(0, 0));
-    await sm.commitState();
-
+  Future<void> _onStreamResumptionFailed(XMLNode? failed) async {
+    final h =
+        failed != null && failed.tag == 'failed' && failed.xmlns == smXmlns
+        ? handledCount(failed)
+        : null;
+    await attributes.sendEvent(StreamResumeFailedEvent(h: h));
     _resumeFailed = true;
     _isResumed = false;
     _state = _StreamManagementNegotiatorState.ready;
@@ -122,35 +118,42 @@ class StreamManagementNegotiator extends Sasl2FeatureNegotiator
     attributes.setResource('', triggerEvent: false);
   }
 
-  Future<void> _onStreamResumptionSuccessful(XMLNode resumed) async {
-    assert(resumed.tag == 'resumed', 'The correct element must be passed');
-    assert(
-      resource.isNotEmpty,
-      'The Stream Management Negotiator must know of the previous resource',
-    );
-
-    final h = int.parse(resumed.attributes['h']! as String);
+  Future<bool> _resume(XMLNode resumed) async {
+    final sm = attributes.getManagerById<StreamManagementManager>(smManager)!;
+    final id = sm.state.streamResumptionId;
+    final h = handledCount(resumed);
+    if (id == null ||
+        resumed.xmlns != smXmlns ||
+        resumed.attributes['previd'] != id ||
+        h == null ||
+        resource.isEmpty) {
+      // The server considers the stream resumed. Stop negotiation and use a
+      // fresh bind on the next connection, preserving unconfirmed messages.
+      await _onStreamResumptionFailed(null);
+      return false;
+    }
     await attributes.sendEvent(StreamResumedEvent(h: h));
 
     _resumeFailed = false;
     _isResumed = true;
     attributes.setResource(resource);
+    return true;
   }
 
   Future<void> _onStreamEnablementSuccessful(XMLNode enabled) async {
     assert(enabled.tag == 'enabled', 'The correct element must be used');
     assert(enabled.xmlns == smXmlns, 'The correct element must be used');
 
-    final id = enabled.attributes['id'] as String?;
-    if (id != null && ['true', '1'].contains(enabled.attributes['resume'])) {
-      _log.info('Stream Resumption available');
-    }
-
+    final resumable = const [
+      'true',
+      '1',
+    ].contains(enabled.attributes['resume']);
+    final id = resumable ? enabled.attributes['id'] as String? : null;
     await attributes.sendEvent(
       StreamManagementEnabledEvent(
         resource: resource,
         id: id,
-        location: enabled.attributes['location'] as String?,
+        location: id == null ? null : enabled.attributes['location'] as String?,
       ),
     );
   }
@@ -191,28 +194,17 @@ class StreamManagementNegotiator extends Sasl2FeatureNegotiator
         return const Result(NegotiatorState.ready);
       case _StreamManagementNegotiatorState.resumeRequested:
         if (nonza.tag == 'resumed') {
-          _log.finest('Stream Management resumption successful');
-
-          assert(
-            resource.isNotEmpty,
-            'Resume only works when we already have a resource bound and know about it',
-          );
-
-          // TODO(Unknown): Don't do this here. We trigger an event that the CSIManager
-          //                can consume.
-          final csi = attributes.getManagerById(csiManager) as CSIManager?;
-          if (csi != null) {
-            csi.restoreCSIState();
+          if (!await _resume(nonza)) {
+            return Result(InvalidStreamResumptionError());
           }
-
-          await _onStreamResumptionSuccessful(nonza);
+          attributes.getManagerById<CSIManager>(csiManager)?.restoreCSIState();
           return const Result(NegotiatorState.skipRest);
         } else {
           // We assume it is <failed />
           _log.info(
             'Stream resumption failed. Expected <resumed />, got ${nonza.tag}, Proceeding with new stream...',
           );
-          await _onStreamResumptionFailed();
+          await _onStreamResumptionFailed(nonza);
           return const Result(NegotiatorState.retryLater);
         }
       case _StreamManagementNegotiatorState.enableRequested:
@@ -274,47 +266,50 @@ class StreamManagementNegotiator extends Sasl2FeatureNegotiator
       return [];
     }
 
+    _state = _StreamManagementNegotiatorState.resumeRequested;
     return [StreamManagementResumeNonza(srid, h)];
   }
 
   @override
   Future<Result<bool, NegotiatorError>> onSasl2Success(XMLNode response) async {
-    final enabled = response
-        .firstTag('bound', xmlns: bind2Xmlns)
-        ?.firstTag('enabled', xmlns: smXmlns);
     final resumed = response.firstTag('resumed', xmlns: smXmlns);
-    // We can only enable or resume->fail->enable. Thus, we check for enablement first
-    // and then exit.
-    if (_inlineStreamEnablementRequested) {
-      if (enabled != null) {
-        _log.finest('Inline stream enablement successful');
-        await _onStreamEnablementSuccessful(enabled);
-        return const Result(true);
-      } else {
-        _log.warning('Inline stream enablement failed');
-        _onStreamEnablementFailed();
+    if (resumed != null) {
+      if (!await _resume(resumed)) {
+        return Result(InvalidStreamResumptionError());
       }
-    }
-
-    if (resumed == null) {
-      _log.warning('Inline stream resumption failed');
-      await _onStreamResumptionFailed();
-      state = NegotiatorState.done;
+      state = NegotiatorState.skipRest;
+      attributes.removeNegotiatingFeature(smXmlns);
+      attributes.removeNegotiatingFeature(bindXmlns);
       return const Result(true);
     }
 
-    _log.finest('Inline stream resumption successful');
-    await _onStreamResumptionSuccessful(resumed);
-    state = NegotiatorState.skipRest;
-
-    attributes.removeNegotiatingFeature(smXmlns);
-    attributes.removeNegotiatingFeature(bindXmlns);
-
+    // A single SASL2 response can acknowledge the old stream and enable a
+    // new one. Apply the old counter before starting the new sequence.
+    if (_state == _StreamManagementNegotiatorState.resumeRequested) {
+      await _onStreamResumptionFailed(
+        response.firstTag('failed', xmlns: smXmlns),
+      );
+    }
+    if (_inlineStreamEnablementRequested) {
+      final enabled = response
+          .firstTag('bound', xmlns: bind2Xmlns)
+          ?.firstTag('enabled', xmlns: smXmlns);
+      if (enabled != null) {
+        await _onStreamEnablementSuccessful(enabled);
+      } else {
+        _onStreamEnablementFailed();
+      }
+    }
+    state = NegotiatorState.done;
     return const Result(true);
   }
 
   @override
   Future<void> postRegisterCallback() async {
+    final sm = attributes.getManagerById<StreamManagementManager>(smManager);
+    if (sm?.state.streamResumptionId != null) {
+      resource = sm!.state.resource ?? resource;
+    }
     attributes
         .getNegotiatorById<Sasl2Negotiator>(sasl2Negotiator)
         ?.registerNegotiator(this);

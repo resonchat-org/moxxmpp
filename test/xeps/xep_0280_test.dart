@@ -2,10 +2,46 @@ import 'package:test/test.dart';
 
 import 'package:moxxmpp/moxxmpp.dart';
 import '../helpers/logging.dart';
+import '../helpers/manager.dart';
 import '../helpers/xmpp.dart';
 
 void main() {
   initLogger();
+
+  test('carbons unwrap shares the same pre-decrypt priority', () {
+    final carbons = CarbonsManager();
+    final pre = carbons.getIncomingPreStanzaHandlers();
+    expect(pre, isNotEmpty);
+    for (final h in pre) {
+      expect(h.priority, stanzaUnwrapPriority);
+    }
+  });
+
+  for (final tag in ['received', 'sent']) {
+    test('unwrap $tag carbon without optional message id or type', () async {
+      final manager = CarbonsManager()..setEnabled();
+      await TestingManagerHolder().register([manager]);
+      final own = TestingManagerHolder.jid.toBare();
+      final sender = tag == 'sent' ? '$own/mobile' : 'bob@example.org';
+      final stanza = Stanza.fromXMLNode(
+        XMLNode.fromString('''
+<message from="$own">
+  <$tag xmlns="$carbonsXmlns"><forwarded xmlns="$forwardedXmlns">
+    <message xmlns="$stanzaXmlns" from="$sender" to="user@example.org"><body>hello</body></message>
+  </forwarded></$tag>
+</message>'''),
+      );
+      final handler = manager.getIncomingPreStanzaHandlers().singleWhere(
+        (h) => h.matches(stanza),
+      );
+      final state = await handler.callback(
+        stanza,
+        StanzaHandlerData(false, false, stanza, TypedMap()),
+      );
+      expect(state.stanza.firstTag('body')?.innerText(), 'hello');
+      expect(state.extensions.get<CarbonsData>()?.isCarbon, isTrue);
+    });
+  }
 
   test(
     "Test if we're vulnerable against CVE-2020-26547 style vulnerabilities",

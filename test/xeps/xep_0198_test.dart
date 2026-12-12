@@ -101,6 +101,89 @@ void main() {
     expect(manager.state.s2c, 3);
   });
 
+  group('resume response validation', () {
+    late StreamManagementManager sm;
+    late StreamManagementNegotiator negotiator;
+    setUp(() async {
+      final conn =
+          XmppConnection(
+              TestingReconnectionPolicy(),
+              AlwaysConnectedConnectivityManager(),
+              ClientToServerNegotiator(),
+              StubTCPSocket([]),
+            )
+            ..connectionSettings = ConnectionSettings(
+              jid: JID.fromString('a@example.org'),
+              password: 'pw',
+            );
+      sm = StreamManagementManager();
+      negotiator = StreamManagementNegotiator()..resource = 'phone';
+      await conn.registerManagers([sm]);
+      await conn.registerFeatureNegotiators([negotiator]);
+      await sm.onXmppEvent(
+        StreamManagementEnabledEvent(resource: 'phone', id: 'old'),
+      );
+      for (final id in ['first', 'second']) {
+        await runOutgoingStanzaHandlers(sm, stanza.copyWith(id: id));
+      }
+      await sm.onXmppEvent(ConnectingEvent());
+      addTearDown(sm.resetState);
+    });
+
+    for (final inline in [false, true]) {
+      test('failed resume honours the last server ack (inline: $inline)', () async {
+        final failed = XMLNode.fromString(
+          "<failed xmlns='urn:xmpp:sm:3' h='1'/>",
+        );
+        if (inline) {
+          await negotiator.onSasl2FeaturesReceived(
+            XMLNode.fromString(
+              "<authentication><inline><resume xmlns='urn:xmpp:sm:3'/></inline></authentication>",
+            ),
+          );
+          await negotiator.onBind2FeaturesReceived([smXmlns]);
+          await negotiator.onSasl2Success(
+            XMLNode(
+              tag: 'success',
+              children: [
+                failed,
+                XMLNode.fromString(
+                  "<bound xmlns='urn:xmpp:bind:0'><enabled xmlns='urn:xmpp:sm:3' id='new' resume='true'/></bound>",
+                ),
+              ],
+            ),
+          );
+          expect(sm.state.streamResumptionId, 'new');
+        } else {
+          await negotiator.negotiate(XMLNode(tag: 'features'));
+          await negotiator.negotiate(failed);
+          expect(sm.state.streamResumptionId, isNull);
+        }
+        expect(sm.getUnackedStanzas().values.map((e) => e.stanza.id), [
+          'second',
+        ]);
+        expect(negotiator.resumeFailed, isTrue);
+      });
+    }
+
+    for (final attributes in [
+      "previd='wrong' h='2'",
+      "previd='old'",
+      "previd='old' h='-1'",
+    ]) {
+      test('invalid resumed $attributes cannot consume the queue', () async {
+        await negotiator.negotiate(XMLNode(tag: 'features'));
+        final result = await negotiator.negotiate(
+          XMLNode.fromString("<resumed xmlns='urn:xmpp:sm:3' $attributes/>"),
+        );
+        expect(result.isType<NegotiatorError>(), isTrue);
+        expect(sm.streamResumed, isFalse);
+        expect(sm.getUnackedStanzas(), hasLength(2));
+        expect(sm.state.streamResumptionId, isNull);
+      });
+    }
+  });
+
   group('Acking', () {
     test('Test completely clearing the queue', () async {
       final attributes = mkAttributes((_) {});
@@ -118,23 +201,6 @@ void main() {
       // <a h='5'/>
       await manager.runNonzaHandlers(mkAck(5));
       expect(manager.getUnackedStanzas().length, 0);
-    });
-    test('Test partially clearing the queue', () async {
-      final attributes = mkAttributes((_) {});
-      final manager = StreamManagementManager()..register(attributes);
-
-      await manager.onXmppEvent(
-        StreamManagementEnabledEvent(resource: 'hallo'),
-      );
-
-      // Send a stanza 5 times
-      for (var i = 0; i < 5; i++) {
-        await runOutgoingStanzaHandlers(manager, stanza);
-      }
-
-      // <a h='3'/>
-      await manager.runNonzaHandlers(mkAck(3));
-      expect(manager.getUnackedStanzas().length, 2);
     });
     test('Send an ack with h > c2s', () async {
       final attributes = mkAttributes((_) {});
@@ -171,6 +237,102 @@ void main() {
       await manager.runNonzaHandlers(mkAck(3));
       expect(manager.getUnackedStanzas().length, 2);
       expect(manager.state.c2s, 5);
+    });
+  });
+
+  group('stream boundaries', () {
+    late StreamManagementManager sm;
+    late List<StanzaDetails> resent;
+
+    setUp(() async {
+      resent = [];
+      sm = StreamManagementManager()..register(mkAttributes(resent.add));
+      await sm.onXmppEvent(StreamManagementEnabledEvent(resource: 'one'));
+      addTearDown(sm.resetState);
+    });
+
+    test(
+      'concurrent writes retain each stanza under its own sequence',
+      () async {
+        await Future.wait([
+          for (var i = 1; i <= 4; i++)
+            runOutgoingStanzaHandlers(sm, stanza.copyWith(id: 'm$i')),
+        ]);
+        expect(sm.getUnackedStanzas().values.map((e) => e.stanza.id), [
+          'm1',
+          'm2',
+          'm3',
+          'm4',
+        ]);
+      },
+    );
+
+    test('a later IQ does not keep a message ack timer running', () async {
+      await runOutgoingStanzaHandlers(sm, stanza.copyWith(id: 'm1'));
+      await runOutgoingStanzaHandlers(sm, Stanza.iq(type: 'get', id: 'iq'));
+      await sm.runNonzaHandlers(mkAck(1));
+      expect(sm.getUnackedStanzas().keys, [2]);
+      expect(await sm.getPendingAcks(), 0);
+    });
+
+    test('both counters and partial acks cross the uint32 boundary', () async {
+      const max = 0xffffffff;
+      await sm.setState(const StreamManagementState(max - 1, max));
+      await runIncomingStanzaHandlers(sm, stanza);
+      await runOutgoingStanzaHandlers(sm, stanza.copyWith(id: 'before'));
+      await runOutgoingStanzaHandlers(sm, stanza.copyWith(id: 'after'));
+      expect(sm.state.s2c, 0);
+      expect(sm.state.c2s, 0);
+      await sm.runNonzaHandlers(mkAck(max));
+      expect(sm.state.c2s, 0);
+      expect(sm.getUnackedStanzas().keys, [0]);
+      expect(await sm.getPendingAcks(), 1);
+      await sm.runNonzaHandlers(mkAck(0));
+      expect(sm.getUnackedStanzas(), isEmpty);
+      expect(await sm.getPendingAcks(), 0);
+    });
+
+    test('reset discards outstanding stanzas and disables counting', () async {
+      await runOutgoingStanzaHandlers(sm, stanza.copyWith(id: 'old'));
+      await sm.resetState();
+      await runIncomingStanzaHandlers(sm, stanza);
+      expect(sm.isStreamManagementEnabled(), isFalse);
+      expect(sm.getUnackedStanzas(), isEmpty);
+      expect(sm.state.s2c, 0);
+    });
+
+    test('a fresh stream must renumber unacknowledged stanzas', () async {
+      await sm.setState(const StreamManagementState(9, 0));
+      await runOutgoingStanzaHandlers(
+        sm,
+        Stanza.iq(type: 'set', id: 'old-action'),
+      );
+      await runOutgoingStanzaHandlers(sm, stanza.copyWith(id: 'retry'));
+      await sm.onXmppEvent(ConnectingEvent());
+      await sm.onXmppEvent(StreamManagementEnabledEvent(resource: 'two'));
+      await sm.onXmppEvent(
+        ConnectionStateChangedEvent(
+          XmppConnectionState.connected,
+          XmppConnectionState.connecting,
+        ),
+      );
+      final retry = resent.single;
+      expect(retry.stanza.id, 'retry');
+      expect(
+        retry.postSendExtensions?.get<StreamManagementData>()?.queueId,
+        isNull,
+      );
+      expect(sm.getUnackedStanzas(), isEmpty);
+    });
+
+    test('malformed ack does not discard a queued message', () async {
+      await runOutgoingStanzaHandlers(sm, stanza);
+      for (final value in ['invalid', '-1', '4294967296']) {
+        await sm.runNonzaHandlers(
+          XMLNode.xmlns(tag: 'a', xmlns: smXmlns, attributes: {'h': value}),
+        );
+        expect(sm.getUnackedStanzas().keys, [1]);
+      }
     });
   });
 
@@ -256,11 +418,7 @@ void main() {
   </stream:features>
 ''',
         ),
-        StanzaExpectation(
-          '<iq xmlns="jabber:client" type="set" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"/></iq>',
-          '<iq xmlns="jabber:client" type="result" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"><jid>polynomdivision@test.server/MU29eEZn</jid></bind></iq>',
-          ignoreId: true,
-        ),
+        bindExchange('polynomdivision@test.server'),
         StringExpectation(
           "<enable xmlns='urn:xmpp:sm:3' resume='true' />",
           '<enabled xmlns="urn:xmpp:sm:3" id="some-long-sm-id" resume="true" />',
@@ -316,7 +474,7 @@ void main() {
 </message>
       ''');
 
-      await Future<void>.delayed(const Duration(seconds: 2));
+      await pumpEventQueue();
       expect(sm.state.s2c, 1);
     });
 
@@ -362,11 +520,7 @@ void main() {
   </stream:features>
 ''',
         ),
-        StanzaExpectation(
-          '<iq xmlns="jabber:client" type="set" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"/></iq>',
-          '<iq xmlns="jabber:client" type="result" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"><jid>polynomdivision@test.server/MU29eEZn</jid></bind></iq>',
-          ignoreId: true,
-        ),
+        bindExchange('polynomdivision@test.server'),
         StringExpectation(
           "<enable xmlns='urn:xmpp:sm:3' resume='true' />",
           '<enabled xmlns="urn:xmpp:sm:3" id="some-long-sm-id" resume="true" />',
@@ -407,9 +561,11 @@ void main() {
       ]);
 
       await conn.connect(waitUntilLogin: true);
-
-      await Future<void>.delayed(const Duration(seconds: 3));
-      expect(fakeSocket.getState(), 6);
+      await conn.sendStanza(
+        StanzaDetails(Stanza.iq(to: 'user@example.com', type: 'get')),
+      );
+      expect(fakeSocket.getState(), 7);
+      expect(conn.getStreamManagementManager()!.state.s2c, 2);
       expect(await conn.getConnectionState(), XmppConnectionState.connected);
       expect(
         conn
@@ -465,11 +621,7 @@ void main() {
           "<resume xmlns='urn:xmpp:sm:3' previd='id-1' h='10' />",
           "<failed xmlns='urn:xmpp:sm:3' h='another-sequence-number'><item-not-found xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></failed>",
         ),
-        StanzaExpectation(
-          '<iq xmlns="jabber:client" type="set" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"/></iq>',
-          '<iq xmlns="jabber:client" type="result" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"><jid>polynomdivision@test.server/MU29eEZn</jid></bind></iq>',
-          ignoreId: true,
-        ),
+        bindExchange('polynomdivision@test.server'),
         StringExpectation(
           "<enable xmlns='urn:xmpp:sm:3' resume='true' />",
           '<enabled xmlns="urn:xmpp:sm:3" id="id-2" resume="true" />',
@@ -564,7 +716,7 @@ void main() {
         ),
         StringExpectation(
           "<resume xmlns='urn:xmpp:sm:3' previd='id-1' h='10' />",
-          "<resumed xmlns='urn:xmpp:sm:3' h='id-1' h='12' />",
+          "<resumed xmlns='urn:xmpp:sm:3' previd='id-1' h='12' />",
         ),
       ]);
 
@@ -585,18 +737,21 @@ void main() {
         DiscoManager([]),
         StreamManagementManager(),
       ]);
+      await conn.getStreamManagementManager()!.setState(
+        const StreamManagementState(
+          10,
+          10,
+          resource: 'abc123',
+          streamResumptionId: 'id-1',
+        ),
+      );
       await conn.registerFeatureNegotiators([
         SaslPlainNegotiator(),
         ResourceBindingNegotiator(),
-        StreamManagementNegotiator()..resource = 'abc123',
+        StreamManagementNegotiator(),
       ]);
-      await conn
-          .getManagerById<StreamManagementManager>(smManager)!
-          .setState(
-            const StreamManagementState(10, 10, streamResumptionId: 'id-1'),
-          );
-
       await conn.connect(waitUntilLogin: true);
+      expect(conn.resource, 'abc123');
       expect(fakeSocket.getState(), 4);
       expect(await conn.getConnectionState(), XmppConnectionState.connected);
       final sm = conn.getManagerById<StreamManagementManager>(smManager)!;
@@ -649,7 +804,7 @@ void main() {
       ),
       StringExpectation(
         "<resume xmlns='urn:xmpp:sm:3' previd='id-1' h='10' />",
-        "<resumed xmlns='urn:xmpp:sm:3' h='id-1' h='12' />",
+        "<resumed xmlns='urn:xmpp:sm:3' previd='id-1' h='12' />",
       ),
       StanzaExpectation(
         "<message to='localhost' xmlns='jabber:client' />",
@@ -699,7 +854,7 @@ void main() {
       ),
       StringExpectation(
         "<resume xmlns='urn:xmpp:sm:3' previd='id-1' h='10' />",
-        "<resumed xmlns='urn:xmpp:sm:3' h='id-1' h='12' />",
+        "<resumed xmlns='urn:xmpp:sm:3' previd='id-1' h='12' />",
       ),
       StanzaExpectation(
         "<message to='localhost' xmlns='jabber:client' />",
@@ -711,7 +866,7 @@ void main() {
 
     final conn =
         XmppConnection(
-            TestingSleepReconnectionPolicy(1),
+            TestingSleepReconnectionPolicy(0),
             AlwaysConnectedConnectivityManager(),
             ClientToServerNegotiator(),
             fakeSocket,
@@ -744,7 +899,7 @@ void main() {
       ),
     );
 
-    await Future<void>.delayed(const Duration(seconds: 5));
+    await pumpEventQueue();
     expect(fakeSocket.getState(), 6);
 
     // Trigger a fake timeout
@@ -753,7 +908,7 @@ void main() {
         .handleAckTimeout();
 
     // Wait for reconnect
-    await Future<void>.delayed(const Duration(seconds: 5));
+    await pumpEventQueue();
     expect(fakeSocket.getState(), 12);
   });
 
@@ -1047,7 +1202,7 @@ void main() {
 
     // <a h='3'/>
     await manager.runNonzaHandlers(mkAck(3));
-    //expect(manager.getUnackedStanzas().length, 2);
+    expect(manager.getUnackedStanzas(), hasLength(2));
     final oldC2s = manager.state.c2s;
     final oldQueue = Map<int, SMQueueEntry>.from(manager.getUnackedStanzas());
 

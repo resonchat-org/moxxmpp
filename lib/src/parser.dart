@@ -61,9 +61,6 @@ class _ChunkedConversionBuffer<S, T> {
 /// A buffer to put between a socket's input and a full XML stream.
 class XMPPStreamParser
     extends StreamTransformerBase<String, List<XMPPStreamObject>> {
-  final StreamController<List<XMPPStreamObject>> _streamController =
-      StreamController<List<XMPPStreamObject>>();
-
   /// Turns a String into a list of [XmlEvent]s in a chunked fashion.
   _ChunkedConversionBuffer<String, XmlEvent> _eventBuffer =
       _ChunkedConversionBuffer<String, XmlEvent>(XmlEventDecoder());
@@ -82,7 +79,15 @@ class XMPPStreamParser
         XmlSubtreeSelector((event) => event.qualifiedName == 'stream:stream'),
       );
 
+  // XmlEventDecoder emits text immediately, even if a reference such as
+  // &amp; or &#x1F600; is split between reads. Retain only a possible suffix.
+  String _partialEntity = '';
+  static final _entityPrefix = RegExp(
+    r'^&(?:[a-z]*|#(?:[0-9]*|x[0-9a-fA-F]*))$',
+  );
+
   void reset() {
+    _partialEntity = '';
     try {
       _eventBuffer.close();
     } catch (_) {
@@ -125,8 +130,18 @@ class XMPPStreamParser
     // We do not want to use xml's toXmlEvents and toSubtreeEvents methods as they
     // create streams we cannot close. We need to be able to destroy and recreate an
     // XML parser whenever we start a new connection.
-    stream.listen((input) {
-      final events = _eventBuffer.convert(input);
+    return stream.map((input) {
+      final chunk = _partialEntity.isEmpty ? input : _partialEntity + input;
+      final amp = chunk.lastIndexOf('&');
+      _partialEntity =
+          amp >= 0 &&
+              chunk.length - amp <= 12 &&
+              _entityPrefix.hasMatch(chunk.substring(amp))
+          ? chunk.substring(amp)
+          : '';
+      final events = _eventBuffer.convert(
+        _partialEntity.isEmpty ? chunk : chunk.substring(0, amp),
+      );
       final streamHeaderEvents = _streamHeaderSelector.convert(events);
       final objects = List<XMPPStreamObject>.empty(growable: true);
 
@@ -162,9 +177,7 @@ class XMPPStreamParser
         }
       }
 
-      _streamController.add(objects);
+      return objects;
     });
-
-    return _streamController.stream;
   }
 }

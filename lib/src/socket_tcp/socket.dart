@@ -278,46 +278,43 @@ class TCPSocketWrapper extends BaseSocketWrapper {
       return;
     }
 
-    _socketSubscription = _socket!.listen(
-      (List<int> event) {
-        final data = utf8.decode(event);
-        if (_logIncomingOutgoing) {
-          _log.finest('<== $data');
-        }
-        _dataStream.add(data);
-      },
-      onError: (Object error) {
+    final socket = _socket!;
+    _expectSocketClosure = false;
+    var ended = false;
+
+    // Read EOF, a transport error and IOSink.done may all report the same
+    // loss. Old sockets can finish after STARTTLS or a reconnect.
+    void finish([Object? error]) {
+      if (ended || !identical(socket, _socket)) return;
+      ended = true;
+      if (error != null && !_expectSocketClosure) {
         _log.severe(error.toString());
         _eventStream.add(XmppSocketErrorEvent(error));
-      },
-    );
-    // ignore: implicit_dynamic_parameter
-    _socket!.done.then(
-      (_) {
+      } else {
         _eventStream.add(XmppSocketClosureEvent(_expectSocketClosure));
-        _expectSocketClosure = false;
-      },
-      // A socket that fails completes [done] with that error *as well as*
-      // calling the subscription's `onError` above, and this future had no
-      // handler for it: the error escaped as an uncaught async error in the
-      // root zone and took the process down. `Unhandled Exception: TlsException
-      // ... BAD_DECRYPT` followed by "Lost connection to device" was a lost
-      // connection being reported twice — once handled, once fatal.
-      //
-      // Absorbed rather than reported again on purpose: the subscription's
-      // `onError` is the delivery path to the connection, and it has already
-      // run (`handleError` closes the socket and passes the failure to the
-      // reconnection policy, neither of which is idempotent). A second error
-      // event here would make one dead socket count as two failures.
-      onError: (Object error) {
-        _log.warning('socket ended with an error already reported: $error');
-      },
-    );
+      }
+    }
+
+    // A TCP read can end in the middle of a UTF-8 code point. Give each
+    // socket its own incremental decoder so partial bytes never cross streams.
+    _socketSubscription = socket
+        .cast<List<int>>()
+        .transform(utf8.decoder)
+        .listen(
+          (data) {
+            if (ended || !identical(socket, _socket)) return;
+            if (_logIncomingOutgoing) _log.finest('<== $data');
+            _dataStream.add(data);
+          },
+          onError: finish,
+          onDone: finish,
+        );
+    // ignore: implicit_dynamic_parameter
+    socket.done.then((_) => finish(), onError: finish);
   }
 
   @override
   Future<bool> connect(String domain, {String? host, int? port}) async {
-    _expectSocketClosure = false;
     _secure = false;
 
     // Connection order:
@@ -372,17 +369,15 @@ class TCPSocketWrapper extends BaseSocketWrapper {
   }
 
   @override
-  Stream<String> getDataStream() => _dataStream.stream.asBroadcastStream();
+  Stream<String> getDataStream() => _dataStream.stream;
 
   @override
-  Stream<XmppSocketEvent> getEventStream() =>
-      _eventStream.stream.asBroadcastStream();
+  Stream<XmppSocketEvent> getEventStream() => _eventStream.stream;
 
   @override
-  void write(String data) {
+  bool write(String data) {
     if (_socket == null) {
-      _log.severe('Failed to write to socket as _socket is null');
-      return;
+      return false;
     }
 
     if (_logIncomingOutgoing) {
@@ -391,9 +386,11 @@ class TCPSocketWrapper extends BaseSocketWrapper {
 
     try {
       _socket!.write(data);
-    } on Exception catch (e) {
+      return true;
+    } catch (e) {
       _log.severe(e);
       _eventStream.add(XmppSocketErrorEvent(e));
+      return false;
     }
   }
 

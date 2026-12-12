@@ -1,4 +1,4 @@
-import 'package:omemo_dart/omemo_dart_axolotl.dart';
+import 'package:omemo_dart/omemo_dart.dart';
 
 import 'package:moxxmpp/src/jid.dart';
 import 'package:moxxmpp/src/namespaces.dart';

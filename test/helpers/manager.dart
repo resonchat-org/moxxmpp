@@ -15,10 +15,11 @@ import '../helpers/xmpp.dart';
 
 /// This class allows registering managers for easier testing.
 class TestingManagerHolder {
-  TestingManagerHolder({StubTCPSocket? stubSocket})
+  TestingManagerHolder({StubTCPSocket? stubSocket, this.sendStanza})
     : socket = stubSocket ?? StubTCPSocket([]);
 
   final StubTCPSocket socket;
+  final Future<XMLNode?> Function(StanzaDetails)? sendStanza;
 
   final Map<String, XmppManagerBase> _managers = {};
 
@@ -44,7 +45,7 @@ class TestingManagerHolder {
     for (final manager in managers) {
       manager.register(
         XmppManagerAttributes(
-          sendStanza: _sendStanza,
+          sendStanza: sendStanza ?? _sendStanza,
           getConnection: () => XmppConnection(
             TestingReconnectionPolicy(),
             AlwaysConnectedConnectivityManager(),

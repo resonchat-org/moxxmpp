@@ -1,5 +1,4 @@
 import 'package:meta/meta.dart';
-import 'package:moxlib/moxlib.dart';
 import 'package:synchronized/synchronized.dart';
 import 'package:uuid/uuid.dart';
 
@@ -12,6 +11,7 @@ import 'package:moxxmpp/src/managers/priorities.dart';
 import 'package:moxxmpp/src/namespaces.dart';
 import 'package:moxxmpp/src/stanza.dart';
 import 'package:moxxmpp/src/stringxml.dart';
+import 'package:moxxmpp/src/util/result.dart';
 import 'package:moxxmpp/src/xeps/xep_0004.dart';
 import 'package:moxxmpp/src/xeps/xep_0203.dart';
 
@@ -98,23 +98,32 @@ class MessageArchiveManagementManager extends XmppManagerBase {
     Stanza stanza,
     StanzaHandlerData data,
   ) async {
-    if (stanza.from == null) {
-      return data;
+    final result = stanza.firstTag('result', xmlns: mamXmlns)!;
+    final qid = result.attributes['queryid'] as String?;
+    final archiveId = result.attributes['id'] as String?;
+    final forwarded = result.firstTag('forwarded', xmlns: forwardedXmlns);
+    final message = forwarded?.firstTag('message', xmlns: stanzaXmlns);
+    final delay = forwarded?.firstTag('delay', xmlns: delayedDeliveryXmlns);
+    final stamp = DateTime.tryParse(
+      delay?.attributes['stamp'] as String? ?? '',
+    );
+    if (stanza.from == null ||
+        qid == null ||
+        message == null ||
+        stamp == null) {
+      logger.warning('Ignoring malformed MAM result');
+      return data
+        ..done = true
+        ..skip = true;
     }
 
-    final result = stanza.firstTag('result', xmlns: mamXmlns)!;
-    final qid = result.attributes['queryid']! as String;
-    final archiveId = result.attributes['id'] as String?;
     final jid = JID.fromString(stanza.from!);
     final key = (jid, qid);
     final isQuerying = await _lock.synchronized(() {
-      final contains = _pendingQueries.containsKey(key);
-      if (contains) {
-        // Increment if the key exists.
-        _pendingQueries[key] = _pendingQueries[key]! + 1;
-      }
-
-      return contains;
+      final count = _pendingQueries[key];
+      if (count == null) return false;
+      _pendingQueries[key] = count + 1;
+      return true;
     });
     if (!isQuerying) {
       logger.warning('Received unexpected MAM result. Ignoring...');
@@ -122,22 +131,12 @@ class MessageArchiveManagementManager extends XmppManagerBase {
         ..done = true
         ..skip = true;
     }
-    final forwarded = result.firstTag('forwarded', xmlns: forwardedXmlns)!;
-    final message = forwarded.firstTag('message', xmlns: stanzaXmlns)!;
-    final delay = forwarded.firstTag('delay', xmlns: delayedDeliveryXmlns)!;
 
     // Replace the wrapper in-place so later pre-handlers (OMEMO/PQ) see the
     // archived stanza — same order as monocles accept() after getForwarded…
     return data
       ..extensions.set(
-        MAMData(
-          qid,
-          DelayedDeliveryData(
-            jid,
-            DateTime.parse(delay.attributes['stamp']! as String),
-          ),
-          archiveId: archiveId,
-        ),
+        MAMData(qid, DelayedDeliveryData(jid, stamp), archiveId: archiveId),
       )
       ..stanza = Stanza.fromXMLNode(message);
   }
@@ -265,13 +264,16 @@ class MessageArchiveManagementManager extends XmppManagerBase {
         ),
       ],
     );
-    final result = await getAttributes().sendStanza(
-      StanzaDetails(request, responseBypassesQueue: false),
-    );
-
-    // Remove the pending query key.
-    final messageCount =
-        await _lock.synchronized(() => _pendingQueries.remove(key)) ?? 0;
+    final XMLNode? result;
+    final int messageCount;
+    try {
+      result = await getAttributes().sendStanza(
+        StanzaDetails(request, responseBypassesQueue: false),
+      );
+    } finally {
+      messageCount =
+          await _lock.synchronized(() => _pendingQueries.remove(key)) ?? 0;
+    }
 
     // Check if the query finished successfully
     if (result == null || result.attributes['type'] != 'result') {
@@ -279,16 +281,17 @@ class MessageArchiveManagementManager extends XmppManagerBase {
     }
 
     final fin = result.firstTag('fin', xmlns: mamXmlns);
+    if (fin == null) return Result(UnknownMAMError());
+    final set = fin.firstTag('set', xmlns: rsmXmlns);
+    // The server may cap a page below the requested maximum. A short page
+    // with a usable cursor can still have more history.
     final complete =
-        fin?.attributes['complete'] == 'true' ||
-        // Some servers omit complete when the page is the last one and
-        // returned fewer than max; treat an empty page as done.
+        const ['true', '1'].contains(fin.attributes['complete']) ||
         messageCount == 0;
-    final set = fin?.firstTag('set', xmlns: rsmXmlns);
     return Result(
       MamQueryResult(
         count: messageCount,
-        complete: complete || (pageSize != null && messageCount < pageSize),
+        complete: complete,
         first: set?.firstTag('first')?.innerText(),
         last: set?.firstTag('last')?.innerText(),
       ),

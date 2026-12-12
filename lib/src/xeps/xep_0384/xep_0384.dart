@@ -2,9 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:meta/meta.dart';
-import 'package:moxlib/moxlib.dart';
-import 'package:omemo_dart/omemo_dart.dart' show NoKeyMaterialAvailableError;
-import 'package:omemo_dart/omemo_dart_axolotl.dart' as axolotl;
+import 'package:omemo_dart/omemo_dart.dart' as axolotl;
 
 import 'package:moxxmpp/src/events.dart';
 import 'package:moxxmpp/src/jid.dart';
@@ -16,6 +14,7 @@ import 'package:moxxmpp/src/managers/priorities.dart';
 import 'package:moxxmpp/src/namespaces.dart';
 import 'package:moxxmpp/src/stanza.dart';
 import 'package:moxxmpp/src/stringxml.dart';
+import 'package:moxxmpp/src/util/result.dart';
 import 'package:moxxmpp/src/xeps/xep_0030/errors.dart';
 import 'package:moxxmpp/src/xeps/xep_0030/types.dart';
 import 'package:moxxmpp/src/xeps/xep_0030/xep_0030.dart';
@@ -50,6 +49,9 @@ const _doNotEncryptList = [
   DoNotEncrypt('encryption', emeXmlns),
   DoNotEncrypt('encrypted', emePomemo0),
   // XEP-0184 / XEP-0333 ride outside the ciphertext (Conversations).
+  DoNotEncrypt('reply', replyXmlns),
+  DoNotEncrypt('replace', lmcXmlns),
+  DoNotEncrypt('thread', stanzaXmlns),
   DoNotEncrypt('request', deliveryXmlns),
   DoNotEncrypt('received', deliveryXmlns),
   DoNotEncrypt('markable', chatMarkersXmlns),
@@ -143,6 +145,11 @@ class OmemoManager extends XmppManagerBase {
 
   @visibleForOverriding
   bool shouldEncryptElement(XMLNode element) {
+    if (element.tag == 'fallback' &&
+        element.xmlns == fallbackIndicationXmlns &&
+        element.attributes['for'] == replyXmlns) {
+      return false;
+    }
     for (final ignore in _doNotEncryptList) {
       final xmlns = element.attributes['xmlns'] ?? '';
       if (element.tag == ignore.tag &&
@@ -253,8 +260,7 @@ class OmemoManager extends XmppManagerBase {
     }
 
     final toJid = JID.fromString(stanza.to!).toBare();
-    final shouldEncryptResult = await _shouldEncryptStanza(toJid, stanza);
-    if (!shouldEncryptResult && !state.forceEncryption) {
+    if (!state.forceEncryption && !await _shouldEncryptStanza(toJid, stanza)) {
       logger.finest(
         'Not encrypting stanza for $toJid: Both shouldEncryptStanza and forceEncryption are false.',
       );
@@ -320,7 +326,7 @@ class OmemoManager extends XmppManagerBase {
         ..cancel = true
         ..cancelReason =
             ownErrors != null &&
-                ownErrors.first.error is NoKeyMaterialAvailableError
+                ownErrors.first.error is axolotl.NoKeyMaterialAvailableError
             ? OmemoNotSupportedForContactException()
             : UnknownOmemoError()
         ..encryptionError = OmemoEncryptionError(result.deviceEncryptionErrors);
@@ -372,8 +378,15 @@ class OmemoManager extends XmppManagerBase {
     } else {
       bareSender = fromFull.toBare().toString();
     }
-    final header = encrypted.firstTag('header')!;
-    final ourId = await _getDeviceId();
+    final header = encrypted.firstTag('header');
+    final sid = int.tryParse('${header?.attributes['sid']}');
+    if (header == null || sid == null) {
+      return state
+        ..encrypted = true
+        ..encryptionError = axolotl.MalformedCiphertextError(
+          'missing header or invalid sid',
+        );
+    }
 
     final keys = <axolotl.AxolotlEncryptedKey>[];
     for (final child in header.children) {
@@ -385,24 +398,24 @@ class OmemoManager extends XmppManagerBase {
         axolotl.AxolotlEncryptedKey(
           rid,
           child.innerText(),
-          child.attributes['prekey'] == 'true',
+          const ['true', '1'].contains(child.attributes['prekey']),
         ),
       );
     }
 
     List<int>? iv;
-    final ivEl = header.firstTag('iv');
-    if (ivEl != null) {
-      iv = base64Decode(ivEl.innerText());
-    }
-
     List<int>? payload;
-    final payloadEl = encrypted.firstTag('payload');
-    if (payloadEl != null) {
-      payload = base64Decode(payloadEl.innerText());
+    try {
+      final ivEl = header.firstTag('iv');
+      final payloadEl = encrypted.firstTag('payload');
+      if (ivEl != null) iv = base64Decode(ivEl.innerText());
+      if (payloadEl != null) payload = base64Decode(payloadEl.innerText());
+    } on FormatException catch (error) {
+      return state
+        ..encrypted = true
+        ..encryptionError = axolotl.MalformedCiphertextError(error);
     }
 
-    final sid = int.parse(header.attributes['sid']! as String);
     final om = await _getOmemoManager();
     final result = await om.onIncomingStanza(
       axolotl.AxolotlIncomingStanza(
@@ -440,9 +453,6 @@ class OmemoManager extends XmppManagerBase {
         ..skip = true
         ..done = true;
     }
-
-    // Silence unused-var for ourId (used implicitly via manager filter).
-    assert(ourId > 0, 'device id');
 
     return state
       ..encrypted = true
@@ -564,7 +574,10 @@ class OmemoManager extends XmppManagerBase {
       options: const PubSubPublishOptions(accessModel: 'open', maxItems: 'max'),
     );
 
-    return Result(deviceBundlePublish.isType<PubSubError>());
+    return Result(
+      !deviceBundlePublish.isType<PubSubError>() &&
+          deviceBundlePublish.get<bool>(),
+    );
   }
 
   Future<void> subscribeToDeviceListImpl(String jid) async {

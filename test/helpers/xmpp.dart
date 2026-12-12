@@ -52,7 +52,14 @@ class StanzaExpectation extends ExpectationBase {
   }
 }
 
-/// be set to true.
+/// A bind result echoes the generated request id.
+StanzaExpectation bindExchange(String bare) => StanzaExpectation(
+  '<iq xmlns="jabber:client" type="set" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"/></iq>',
+  '<iq xmlns="jabber:client" type="result" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"><jid>$bare/MU29eEZn</jid></bind></iq>',
+  ignoreId: true,
+  adjustId: true,
+);
+
 List<ExpectationBase> buildAuthenticatedPlay(ConnectionSettings settings) {
   final plain = base64.encode(
     utf8.encode('\u0000${settings.jid.local}\u0000${settings.password}'),
@@ -94,11 +101,7 @@ List<ExpectationBase> buildAuthenticatedPlay(ConnectionSettings settings) {
   </stream:features>
 ''',
     ),
-    StanzaExpectation(
-      '<iq xmlns="jabber:client" type="set" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"/></iq>',
-      '<iq xmlns="jabber:client" type="result" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"><jid>${settings.jid.toBare()}/MU29eEZn</jid></bind></iq>',
-      ignoreId: true,
-    ),
+    bindExchange(settings.jid.toBare().toString()),
     StanzaExpectation(
       "<presence xmlns='jabber:client'><show>chat</show></presence>",
       '',
@@ -151,14 +154,14 @@ class StubTCPSocket extends BaseSocketWrapper {
   }
 
   @override
-  void write(Object? object, {String? redact}) {
+  bool write(Object? object, {String? redact}) {
     var str = object! as String;
     // ignore: avoid_print
     print('==> $str');
 
     if (_state >= _play.length) {
       _state++;
-      return;
+      return true;
     }
 
     final expectation = _play[_state];
@@ -197,6 +200,7 @@ class StubTCPSocket extends BaseSocketWrapper {
     // ignore: avoid_print
     print('<== $response');
     _dataStream.add(response);
+    return true;
   }
 
   @override

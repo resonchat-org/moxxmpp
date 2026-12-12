@@ -41,14 +41,33 @@ class ReplyData implements StanzaHandlerExtension {
   /// [MessageBodyData], never from this field (Conversations sends one body).
   final String? body;
 
-  /// Applies the metadata to the received body [body] in order to remove the fallback.
-  /// If either [ReplyData.start] or [ReplyData.end] are null, then body is returned as
-  /// is.
+  /// Convert a validated XEP-0461 code-point range into Dart string offsets.
+  /// [text] can be the decrypted message instead of the wire fallback body.
+  ({int start, int end})? fallbackRange(String text) {
+    final first = start;
+    final last = end;
+    if (first == null ||
+        last == null ||
+        first < 0 ||
+        last < first ||
+        last > text.length) {
+      return null;
+    }
+    final runes = text.runes.iterator;
+    var startIndex = 0;
+    for (var i = 0; i < last; i++) {
+      if (!runes.moveNext()) return null;
+      if (i + 1 == first) startIndex = runes.rawIndex + runes.currentSize;
+    }
+    final endIndex = last == 0 ? 0 : runes.rawIndex + runes.currentSize;
+    return (start: startIndex, end: endIndex);
+  }
+
   String? get withoutFallback {
     if (body == null) return null;
-    if (start == null || end == null) return body;
-
-    return body!.replaceRange(start!, end, '');
+    final range = fallbackRange(body!);
+    if (range == null) return body;
+    return body!.replaceRange(range.start, range.end, '');
   }
 }
 
@@ -61,7 +80,7 @@ class QuoteData {
   factory QuoteData.fromBodies(String quoteBody, String body) {
     final fallback = quoteBody.split('\n').map((line) => '> $line\n').join();
 
-    return QuoteData('$fallback$body', fallback.length);
+    return QuoteData('$fallback$body', fallback.runes.length);
   }
 
   /// The new body with fallback data at the beginning
@@ -144,15 +163,16 @@ class MessageRepliesManager extends XmppManagerBase {
     int? start;
     int? end;
 
-    // TODO(Unknown): Maybe extend firstTag to also look for attributes
-    final fallback = stanza.firstTag(
-      'fallback',
-      xmlns: fallbackIndicationXmlns,
-    );
-    if (fallback != null) {
-      final body = fallback.firstTag('body')!;
-      start = int.parse(body.attributes['start']! as String);
-      end = int.parse(body.attributes['end']! as String);
+    for (final element in stanza.children) {
+      if (element.tag != 'fallback' ||
+          element.xmlns != fallbackIndicationXmlns ||
+          element.attributes['for'] != replyXmlns) {
+        continue;
+      }
+      final body = element.firstTag('body');
+      start = int.tryParse('${body?.attributes['start']}');
+      end = int.tryParse('${body?.attributes['end']}');
+      break;
     }
 
     return state

@@ -260,13 +260,6 @@
     extension = "tar.gz";
   };
 
-  moxlib = fetchzip {
-    sha256 = "1qaacmcqhq33grn2nq8sn23ki62dcmw0fqy589xm1zv6w0pzfmsk";
-    url = "https://git.polynom.me/api/packages/moxxy/pub/api/packages/moxlib/files/0.2.0.tar.gz";
-    stripRoot = false;
-    extension = "tar.gz";
-  };
-
   node_preamble = fetchzip {
     sha256 = "12ajg76r9aqmqkavvlxbnb3sszg1szcq3f30badkd0xc25mnhyh8";
     url = "https://pub.dartlang.org/packages/node_preamble/versions/2.0.2.tar.gz";
@@ -681,7 +674,6 @@
     ln -s ${mime} $out/hosted/pub.dev/mime-1.0.4
 
     mkdir -p $out/hosted/git.polynom.me%47api%47packages%47Moxxy%47pub%47
-    ln -s ${moxlib} $out/hosted/git.polynom.me%47api%47packages%47Moxxy%47pub%47/moxlib-0.2.0
 
     mkdir -p $out/hosted/pub.dev
     ln -s ${node_preamble} $out/hosted/pub.dev/node_preamble-2.0.2

@@ -47,11 +47,12 @@ class WaitForTracker<K, V> {
 
   Future<void> resolveAll(V value) async {
     await _lock.synchronized(() {
-      for (final key in _tracker.keys) {
-        for (final completer in _tracker[key]!) {
+      for (final waiting in _tracker.values) {
+        for (final completer in waiting) {
           completer.complete(value);
         }
       }
+      _tracker.clear();
     });
   }
 

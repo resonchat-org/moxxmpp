@@ -24,15 +24,7 @@ Stanza unpackForwarded(XMLNode forwarded) {
   assert(forwarded.tag == 'forwarded', 'Invalid element name');
 
   final stanza = forwarded.firstTag('message', xmlns: stanzaXmlns)!;
-  return Stanza(
-    to: stanza.attributes['to']! as String,
-    from: stanza.attributes['from']! as String,
-    type: stanza.attributes['type']! as String,
-    id: stanza.attributes['id']! as String,
-    tag: stanza.tag,
-    attributes: stanza.attributes as Map<String, String>,
-    children: stanza.children,
-  );
+  return Stanza.fromXMLNode(stanza);
 }
 
 /// A user-facing XEP-0297 forward (direct child of `<message/>`, not Carbons/MAM).

@@ -30,8 +30,8 @@ abstract class BaseSocketWrapper {
   /// reused by calling [this.connect] again.
   void close();
 
-  /// Write [data] into the socket.
-  void write(String data);
+  /// Whether the transport accepted [data]. Delivery is acknowledged separately.
+  bool write(String data);
 
   /// This must connect to [host]:[port] and initialize the streams accordingly.
   /// [domain] is the domain that TLS should be validated against, in case the Socket

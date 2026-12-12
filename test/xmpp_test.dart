@@ -130,11 +130,7 @@ void main() {
   </stream:features>
 ''',
       ),
-      StanzaExpectation(
-        '<iq xmlns="jabber:client" type="set" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"/></iq>',
-        '<iq xmlns="jabber:client" type="result" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"><jid>polynomdivision@test.server/MU29eEZn</jid></bind></iq>',
-        ignoreId: true,
-      ),
+      bindExchange('polynomdivision@test.server'),
       StanzaExpectation(
         "<enable xmlns='urn:xmpp:sm:3' resume='true' />",
         "<enabled xmlns='urn:xmpp:sm:3' id='some-long-sm-id' resume='true'/>",
@@ -475,11 +471,7 @@ void main() {
     </bind>
   </stream:features>''',
       ),
-      StanzaExpectation(
-        '<iq xmlns="jabber:client" type="set" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"/></iq>',
-        '<iq xmlns="jabber:client" type="result" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"><jid>testuser@example.org/MU29eEZn</jid></bind></iq>',
-        ignoreId: true,
-      ),
+      bindExchange('testuser@example.org'),
     ]);
 
     final conn =
@@ -503,7 +495,7 @@ void main() {
     ]);
 
     final result1 = conn.connect(waitUntilLogin: true);
-    await Future<void>.delayed(const Duration(seconds: 2));
+    await pumpEventQueue();
 
     // Inject a fault
     fakeSocket.injectSocketFault();
@@ -565,11 +557,7 @@ void main() {
     </bind>
   </stream:features>''',
       ),
-      StanzaExpectation(
-        '<iq xmlns="jabber:client" type="set" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"/></iq>',
-        '<iq xmlns="jabber:client" type="result" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"><jid>testuser@example.org/MU29eEZn</jid></bind></iq>',
-        ignoreId: true,
-      ),
+      bindExchange('testuser@example.org'),
     ]);
 
     final conn =
@@ -589,7 +577,7 @@ void main() {
     ]);
 
     final result1 = conn.connect(waitUntilLogin: true);
-    await Future<void>.delayed(const Duration(seconds: 2));
+    await pumpEventQueue();
 
     // Inject a fault
     fakeSocket.injectSocketFault();
@@ -643,11 +631,7 @@ void main() {
   </stream:features>
 ''',
       ),
-      StanzaExpectation(
-        '<iq xmlns="jabber:client" type="set" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"/></iq>',
-        '<iq xmlns="jabber:client" type="result" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"><jid>polynomdivision@test.server/MU29eEZn</jid></bind></iq>',
-        ignoreId: true,
-      ),
+      bindExchange('polynomdivision@test.server'),
       StringExpectation(
         "<stream:stream xmlns='jabber:client' version='1.0' xmlns:stream='http://etherx.jabber.org/streams' to='test.server' from='polynomdivision@test.server' xml:lang='en'>",
         '''
@@ -688,11 +672,7 @@ void main() {
   </stream:features>
 ''',
       ),
-      StanzaExpectation(
-        '<iq xmlns="jabber:client" type="set" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"/></iq>',
-        '<iq xmlns="jabber:client" type="result" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"><jid>polynomdivision@test.server/MU29eEZn</jid></bind></iq>',
-        ignoreId: true,
-      ),
+      bindExchange('polynomdivision@test.server'),
       StanzaExpectation(
         '<iq xmlns="jabber:client" type="get" id="abc123"></iq>',
         '<iq xmlns="jabber:client" type="result" id="abc123"></iq>',
@@ -732,10 +712,8 @@ void main() {
     // Come online again
     connectivity.goOnline();
     await conn.connect(waitUntilLogin: true);
-    await Future<void>.delayed(const Duration(seconds: 6));
-
+    expect(await stanzaFuture, isNotNull);
     expect(fakeSocket.getState(), 9);
-    expect(await stanzaFuture != null, true);
   });
 
   test('Test subscription pre-approval parsing', () async {

@@ -10,7 +10,7 @@ void main() {
         to: 'romeo@montague.lit',
         id: 'orig-1',
         type: 'chat',
-        children: [MessageBodyData('hello').toXML()],
+        children: [const MessageBodyData('hello').toXML()],
       );
       final stamped = DateTime.utc(2010, 7, 10, 23, 8, 25);
       final node = packForwardedMessage(
@@ -36,7 +36,7 @@ void main() {
         type: 'chat',
         id: 'fwd-1',
         children: [
-          MessageBodyData('').toXML(),
+          const MessageBodyData('').toXML(),
           packForwardedMessage(
             original: Stanza.message(
               from: 'juliet@capulet.lit/orchard',
@@ -44,7 +44,7 @@ void main() {
               id: '0202197',
               type: 'chat',
               children: [
-                MessageBodyData(
+                const MessageBodyData(
                   'Yet I should kill thee with much cherishing.',
                 ).toXML(),
               ],
@@ -75,7 +75,7 @@ void main() {
                 original: Stanza.message(
                   from: 'a@b/c',
                   type: 'chat',
-                  children: [MessageBodyData('hid').toXML()],
+                  children: [const MessageBodyData('hid').toXML()],
                 ),
               ),
             ],

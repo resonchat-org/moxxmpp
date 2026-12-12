@@ -1,6 +1,5 @@
 import 'package:collection/collection.dart';
 import 'package:meta/meta.dart';
-import 'package:moxlib/moxlib.dart';
 
 import 'package:moxxmpp/src/connection.dart';
 import 'package:moxxmpp/src/errors.dart';
@@ -10,6 +9,7 @@ import 'package:moxxmpp/src/managers/base.dart';
 import 'package:moxxmpp/src/settings.dart';
 import 'package:moxxmpp/src/socket.dart';
 import 'package:moxxmpp/src/stringxml.dart';
+import 'package:moxxmpp/src/util/result.dart';
 
 /// The state a negotiator is currently in
 enum NegotiatorState {

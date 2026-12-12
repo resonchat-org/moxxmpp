@@ -58,7 +58,7 @@ void main() {
     unawaited(policy.onTimerElapsed());
     unawaited(policy.onTimerElapsed());
 
-    await Future<void>.delayed(const Duration(seconds: 3));
+    await pumpEventQueue();
     expect(counter, 1);
   });
 }

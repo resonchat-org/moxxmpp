@@ -1,4 +1,3 @@
-import 'package:moxlib/moxlib.dart';
 import 'package:test/test.dart';
 
 import 'package:moxxmpp/moxxmpp.dart';
@@ -310,7 +309,7 @@ void main() {
         stanza,
         StanzaHandlerData(false, false, stanza, TypedMap()),
       );
-      await Future<void>.delayed(const Duration(seconds: 2));
+      await pumpEventQueue();
 
       expect(await manager.getCachedDiscoInfoFromJid(aliceJid) != null, true);
     });
@@ -463,7 +462,7 @@ void main() {
         stanza,
         StanzaHandlerData(false, false, stanza, TypedMap()),
       );
-      await Future<void>.delayed(const Duration(seconds: 2));
+      await pumpEventQueue();
 
       final cachedItem = await manager.getCachedDiscoInfoFromJid(aliceJid);
       expect(cachedItem != null, true);
@@ -497,7 +496,7 @@ void main() {
         stanza,
         StanzaHandlerData(false, false, stanza, TypedMap()),
       );
-      await Future<void>.delayed(const Duration(seconds: 2));
+      await pumpEventQueue();
 
       final cachedItem = await manager.getCachedDiscoInfoFromJid(aliceJid);
       expect(cachedItem != null, true);

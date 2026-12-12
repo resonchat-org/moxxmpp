@@ -1,27 +1,12 @@
 import 'dart:async';
 
-import 'package:synchronized/synchronized.dart';
-
 import 'package:moxxmpp/src/jid.dart';
+import 'package:moxxmpp/src/stanza.dart';
 import 'package:moxxmpp/src/stringxml.dart';
 
 /// (JID we sent a stanza to, the id of the sent stanza, the tag of the sent stanza).
 // ignore: avoid_private_typedef_functions
 typedef _StanzaCompositeKey = (String?, String, String);
-
-/// Normalize for awaiter correlation: MUC IQs are often sent to a bare JID
-/// but answered from `room@host/nick`. Match on bare form so those complete.
-String? _awaiterJidKey(String? jid) {
-  if (jid == null || jid.isEmpty) return jid;
-  try {
-    return JID.fromString(jid).toBare().toString();
-  } catch (_) {
-    return jid;
-  }
-}
-
-/// Callback function that returns the bare JID of the connection as a String.
-typedef GetBareJidCallback = String Function();
 
 /// (The completer to be completed when the response is received, flag indicating
 ///  whether the response can bypass the queue)
@@ -31,100 +16,96 @@ typedef _PendingData = (Completer<XMLNode>, bool);
 /// (Is the stanza awaited, can it bypass the queue)
 typedef IsAwaitedResult = (bool, bool);
 
-/// This class handles the await semantics for stanzas. Stanzas are given a "unique"
-/// key equal to the tuple (to, id, tag) with which their response is identified.
-///
-/// That means that when sending ```<iq to="example@some.server.example" id="abc123" />```,
-/// the response stanza must be from "example@some.server.example", have id "abc123" and
-/// be an iq stanza.
-///
-/// This class also handles some "edge cases" of RFC 6120, like an empty "from" attribute.
+/// Matches replies by recipient, stanza id and tag.
 class StanzaAwaiter {
-  StanzaAwaiter(this._bareJidCallback);
+  StanzaAwaiter(this._account);
 
-  final GetBareJidCallback _bareJidCallback;
-
-  /// The pending stanzas, identified by their surrogate key.
+  final JID Function() _account;
   final Map<_StanzaCompositeKey, _PendingData> _pending = {};
 
-  /// The critical section for accessing [StanzaAwaiter._pending].
-  final Lock _lock = Lock();
+  // Server IQs may use the domain, our bare JID, our bound resource or
+  // no address. For other IQs the sender must be the exact recipient.
+  _StanzaCompositeKey _key(String? jid, String id, String tag) {
+    if (tag == 'iq' && jid != null) {
+      final account = _account();
+      if (jid == account.domain ||
+          jid == account.toString() ||
+          jid == account.toBare().toString()) {
+        return (null, id, tag);
+      }
+    }
+    return (jid, id, tag);
+  }
 
-  /// Register a stanza as pending.
-  /// [to] is the value of the stanza's "to" attribute.
-  /// [id] is the value of the stanza's "id" attribute.
-  /// [tag] is the stanza's tag name.
-  ///
-  /// Returns a future that might resolve to the response to the stanza.
-  Future<Future<XMLNode>> addPending(
+  /// Register synchronously before writing. Only the reply is asynchronous.
+  Future<XMLNode> addPending(
     String? to,
     String id,
     String tag, {
     bool responseCanBypassQueue = true,
-  }) async {
-    // Check if we want to send a stanza to our bare JID and replace it with null.
-    final bareTo = _awaiterJidKey(to);
-    final processedTo = bareTo != null && bareTo == _bareJidCallback()
-        ? null
-        : bareTo;
-
-    final completer = await _lock.synchronized(() {
-      final completer = Completer<XMLNode>();
-      _pending[(processedTo, id, tag)] = (completer, responseCanBypassQueue);
-      return completer;
-    });
-
+  }) {
+    final key = _key(to, id, tag);
+    if (_pending.containsKey(key)) {
+      throw StateError('Duplicate pending $tag id $id for $to');
+    }
+    final completer = Completer<XMLNode>();
+    _pending[key] = (completer, responseCanBypassQueue);
     return completer.future;
   }
 
-  /// Checks if the stanza [stanza] is being awaited.
-  /// If [stanza] is awaited, resolves the future and returns true. If not, returns
-  /// false.
-  Future<bool> onData(XMLNode stanza) async {
-    final id = stanza.attributes['id'] as String?;
-    if (id == null) return false;
-
-    // Check if we want to send a stanza to our bare JID and replace it with null.
-    final from = stanza.attributes['from'] as String?;
-    final bareFrom = _awaiterJidKey(from);
-    final processedFrom = bareFrom != null && bareFrom == _bareJidCallback()
-        ? null
-        : bareFrom;
-
-    final key = (processedFrom, id, stanza.tag);
-
-    return _lock.synchronized(() {
-      final pending = _pending[key];
-      if (pending != null) {
-        final (completer, _) = pending;
-        _pending.remove(key);
-        completer.complete(stanza);
-        return true;
-      }
-
-      return false;
-    });
+  /// No reply can arrive for a stanza rejected by the transport.
+  void cancel(Stanza stanza) {
+    final key = _key(stanza.to, stanza.id!, stanza.tag);
+    _pending
+        .remove(key)
+        ?.$1
+        .complete(
+          Stanza(
+            tag: stanza.tag,
+            from: stanza.to,
+            to: stanza.from,
+            id: stanza.id,
+            type: 'error',
+          ),
+        );
   }
 
-  /// Checks if [stanza] represents a stanza that is awaited. Returns true, if [stanza]
-  /// is awaited. False, if not.
-  Future<IsAwaitedResult> isAwaited(XMLNode stanza) async {
-    final id = stanza.attributes['id'] as String?;
-    if (id == null) return (false, false);
-
-    final bareFrom = _awaiterJidKey(stanza.attributes['from'] as String?);
-    final processedFrom = bareFrom != null && bareFrom == _bareJidCallback()
-        ? null
-        : bareFrom;
-
-    final key = (processedFrom, id, stanza.tag);
-
-    final result = await _lock.synchronized(() => _pending[key]);
-    if (result == null) {
-      return (false, false);
+  /// End requests whose replies can no longer arrive. Match the local
+  /// error response used when a pre-send handler cancels a stanza.
+  void cancelPending() {
+    for (final entry in _pending.entries) {
+      final (from, id, tag) = entry.key;
+      entry.value.$1.complete(
+        Stanza(tag: tag, from: from, id: id, type: 'error'),
+      );
     }
+    _pending.clear();
+  }
 
-    final (_, canBypass) = result;
-    return (true, canBypass);
+  // Both preview (queue bypass) and consumption must use identical rules.
+  _StanzaCompositeKey? _responseKey(XMLNode stanza) {
+    final id = stanza.attributes['id'] as String?;
+    if (id == null || _pending.isEmpty) return null;
+    if (stanza.tag == 'iq' &&
+        !const ['result', 'error'].contains(stanza.attributes['type'])) {
+      return null;
+    }
+    final from = stanza.attributes['from'] as String?;
+    return _key(from, id, stanza.tag);
+  }
+
+  Future<bool> onData(XMLNode stanza) async {
+    final key = _responseKey(stanza);
+    if (key == null) return false;
+    final pending = _pending.remove(key);
+    if (pending == null) return false;
+    pending.$1.complete(stanza);
+    return true;
+  }
+
+  Future<IsAwaitedResult> isAwaited(XMLNode stanza) async {
+    final key = _responseKey(stanza);
+    final pending = key == null ? null : _pending[key];
+    return (pending != null, pending?.$2 ?? false);
   }
 }

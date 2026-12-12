@@ -48,7 +48,12 @@ class StreamResumedEvent extends XmppEvent {
 }
 
 /// Triggered when stream resumption failed
-class StreamResumeFailedEvent extends XmppEvent {}
+class StreamResumeFailedEvent extends XmppEvent {
+  StreamResumeFailedEvent({this.h});
+
+  /// The server may still acknowledge a prefix of the expired stream.
+  final int? h;
+}
 
 /// Triggered when the roster has been modified
 class RosterUpdatedEvent extends XmppEvent {

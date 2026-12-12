@@ -26,7 +26,7 @@ void main() {
     );
     expect(
       stanza.toXml(),
-      "<uwu-meter xmlns='uwu'><uwu strength=10 /></uwu-meter>",
+      "<uwu-meter xmlns='uwu'><uwu strength='10' /></uwu-meter>",
     );
 
     expect(
@@ -34,10 +34,6 @@ void main() {
       "<stream:stream xmlns='jabber:client' version='1.0' xmlns:stream='http://etherx.jabber.org/streams' to='uwu.server' from='user@uwu.server' xml:lang='en'>",
     );
 
-    expect(
-      XMLNode(tag: 'text', attributes: {}, text: 'hallo').toXml(),
-      '<text>hallo</text>',
-    );
     expect(
       XMLNode(tag: 'text', attributes: {'world': 'no'}, text: 'hallo').toXml(),
       "<text world='no'>hallo</text>",

@@ -117,6 +117,7 @@ class MessageManager extends XmppManagerBase {
     TypedMap<StanzaHandlerExtension> extensions, {
     String type = 'chat',
     bool shouldEncrypt = true,
+    bool forceEncryption = false,
   }) async {
     await getAttributes().sendStanza(
       StanzaDetails(
@@ -132,6 +133,7 @@ class MessageManager extends XmppManagerBase {
         extensions: extensions,
         awaitable: false,
         shouldEncrypt: shouldEncrypt,
+        forceEncryption: forceEncryption,
       ),
     );
   }

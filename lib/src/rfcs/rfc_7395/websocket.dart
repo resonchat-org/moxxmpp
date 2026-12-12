@@ -114,16 +114,18 @@ class WebSocketXmppSocket extends BaseSocketWrapper {
   }
 
   @override
-  void write(String data) {
+  bool write(String data) {
     final channel = _channel;
-    if (channel == null) {
-      _log.warning('write ignored: socket not connected');
-      return;
-    }
+    if (channel == null) return false;
     final wire = streamToWebsocketFrame(data, defaultTo: _domain);
-    if (wire == null || wire.isEmpty) return;
-    _log.finest('==> $wire');
-    channel.sink.add(wire);
+    if (wire == null || wire.isEmpty) return false;
+    try {
+      channel.sink.add(wire);
+      return true;
+    } catch (error) {
+      _events.add(XmppSocketErrorEvent(error));
+      return false;
+    }
   }
 
   void _onMessage(dynamic message) {

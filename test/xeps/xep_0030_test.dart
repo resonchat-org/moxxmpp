@@ -51,11 +51,7 @@ void main() {
   </stream:features>
 ''',
       ),
-      StanzaExpectation(
-        '<iq xmlns="jabber:client" type="set" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"/></iq>',
-        '<iq xmlns="jabber:client" type="result" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"><jid>polynomdivision@test.server/MU29eEZn</jid></bind></iq>',
-        ignoreId: true,
-      ),
+      bindExchange('polynomdivision@test.server'),
       StanzaExpectation(
         "<presence xmlns='jabber:client'><show>chat</show><c xmlns='http://jabber.org/protocol/caps' hash='sha-1' node='http://moxxmpp.example' ver='3QvQ2RAy45XBDhArjxy/vEWMl+E=' /></presence>",
         '',
@@ -91,14 +87,13 @@ void main() {
 
     final disco = conn.getManagerById<DiscoManager>(discoManager)!;
 
-    await conn.connect();
-    await Future<void>.delayed(const Duration(seconds: 3));
+    await conn.connect(waitUntilLogin: true);
 
     final jid = JID.fromString('romeo@montague.lit/orchard');
     final result1 = disco.discoInfoQuery(jid);
     final result2 = disco.discoInfoQuery(jid);
 
-    await Future<void>.delayed(const Duration(seconds: 1));
+    await pumpEventQueue();
     expect(
       disco.infoTracker.getRunningTasks(DiscoCacheKey(jid, null)).length,
       1,
@@ -107,7 +102,7 @@ void main() {
       "<iq type='result' id='${fakeSocket.lastId!}' from='romeo@montague.lit/orchard' to='polynomdivision@test.server/MU29eEZn' xmlns='jabber:client'><query xmlns='http://jabber.org/protocol/disco#info' /></iq>",
     );
 
-    await Future<void>.delayed(const Duration(seconds: 2));
+    await pumpEventQueue();
 
     expect(fakeSocket.getState(), 6);
     expect(await result1, await result2);

@@ -53,11 +53,7 @@ void main() {
   </stream:features>
 ''',
       ),
-      StanzaExpectation(
-        '<iq xmlns="jabber:client" type="set" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"/></iq>',
-        '<iq xmlns="jabber:client" type="result" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"><jid>polynomdivision@test.server/MU29eEZn</jid></bind></iq>',
-        ignoreId: true,
-      ),
+      bindExchange('polynomdivision@test.server'),
       StanzaExpectation(
         '<presence to="channel@muc.example.org/test" xmlns="jabber:client"><x xmlns="http://jabber.org/protocol/muc"><history maxstanzas="0"/></x></presence>',
         '<message from="channel@muc.example.org" type="groupchat" xmlns="jabber:client"><subject/></message>',
@@ -106,11 +102,7 @@ void main() {
   </stream:features>
 ''',
       ),
-      StanzaExpectation(
-        '<iq xmlns="jabber:client" type="set" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"/></iq>',
-        '<iq xmlns="jabber:client" type="result" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"><jid>polynomdivision@test.server/MU29eEZn</jid></bind></iq>',
-        ignoreId: true,
-      ),
+      bindExchange('polynomdivision@test.server'),
       StanzaExpectation(
         '<presence to="channel@muc.example.org/test" xmlns="jabber:client"><x xmlns="http://jabber.org/protocol/muc"><history maxstanzas="0"/></x></presence>',
         '<message from="channel@muc.example.org" type="groupchat" xmlns="jabber:client"><subject/></message>',
@@ -119,7 +111,7 @@ void main() {
     ]);
     final conn =
         XmppConnection(
-            TestingSleepReconnectionPolicy(1),
+            TestingSleepReconnectionPolicy(0),
             AlwaysConnectedConnectivityManager(),
             ClientToServerNegotiator(),
             fakeSocket,
@@ -153,7 +145,7 @@ void main() {
     Logger('Test').info('Injecting socket fault');
     fakeSocket.injectSocketFault();
 
-    await Future<void>.delayed(const Duration(seconds: 4));
+    await pumpEventQueue();
     expect(fakeSocket.getState(), 10);
   });
 
@@ -202,11 +194,7 @@ void main() {
   </stream:features>
 ''',
       ),
-      StanzaExpectation(
-        '<iq xmlns="jabber:client" type="set" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"/></iq>',
-        '<iq xmlns="jabber:client" type="result" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"><jid>polynomdivision@test.server/MU29eEZn</jid></bind></iq>',
-        ignoreId: true,
-      ),
+      bindExchange('polynomdivision@test.server'),
       StanzaExpectation(
         '<presence to="channel@muc.example.org/test" xmlns="jabber:client"><x xmlns="http://jabber.org/protocol/muc"><history maxstanzas="0"/></x></presence>',
         '',
@@ -215,7 +203,7 @@ void main() {
     ]);
     final conn =
         XmppConnection(
-            TestingSleepReconnectionPolicy(1),
+            TestingSleepReconnectionPolicy(0),
             AlwaysConnectedConnectivityManager(),
             ClientToServerNegotiator(),
             fakeSocket,
@@ -239,7 +227,7 @@ void main() {
     final joinResult = conn
         .getManagerById<MUCManager>(mucManager)!
         .joinRoom(roomJid, 'test', maxHistoryStanzas: 0);
-    await Future<void>.delayed(const Duration(seconds: 1));
+    await pumpEventQueue();
 
     fakeSocket
       ..injectRawXml('''
@@ -337,11 +325,7 @@ void main() {
   </stream:features>
 ''',
       ),
-      StanzaExpectation(
-        '<iq xmlns="jabber:client" type="set" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"/></iq>',
-        '<iq xmlns="jabber:client" type="result" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"><jid>polynomdivision@test.server/MU29eEZn</jid></bind></iq>',
-        ignoreId: true,
-      ),
+      bindExchange('polynomdivision@test.server'),
       StanzaExpectation(
         '<presence to="channel@muc.example.org/test" xmlns="jabber:client"><x xmlns="http://jabber.org/protocol/muc"><history maxstanzas="0"/></x></presence>',
         '',
@@ -350,7 +334,7 @@ void main() {
     ]);
     final conn =
         XmppConnection(
-            TestingSleepReconnectionPolicy(1),
+            TestingSleepReconnectionPolicy(0),
             AlwaysConnectedConnectivityManager(),
             ClientToServerNegotiator(),
             fakeSocket,
@@ -374,7 +358,7 @@ void main() {
     final joinResult = conn
         .getManagerById<MUCManager>(mucManager)!
         .joinRoom(roomJid, 'test', maxHistoryStanzas: 0);
-    await Future<void>.delayed(const Duration(seconds: 1));
+    await pumpEventQueue();
 
     fakeSocket
       ..injectRawXml('''
@@ -436,7 +420,7 @@ void main() {
         </presence>
         ''');
 
-    await Future<void>.delayed(const Duration(seconds: 2));
+    await pumpEventQueue();
     expect(event != null, true);
     expect(event!.member.nick, 'papatutuwawa');
     expect(event!.member.affiliation, Affiliation.admin);
@@ -493,11 +477,7 @@ void main() {
   </stream:features>
 ''',
       ),
-      StanzaExpectation(
-        '<iq xmlns="jabber:client" type="set" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"/></iq>',
-        '<iq xmlns="jabber:client" type="result" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"><jid>polynomdivision@test.server/MU29eEZn</jid></bind></iq>',
-        ignoreId: true,
-      ),
+      bindExchange('polynomdivision@test.server'),
       StanzaExpectation(
         '<presence to="channel@muc.example.org/test" xmlns="jabber:client"><x xmlns="http://jabber.org/protocol/muc"><history maxstanzas="0"/></x></presence>',
         '',
@@ -506,7 +486,7 @@ void main() {
     ]);
     final conn =
         XmppConnection(
-            TestingSleepReconnectionPolicy(1),
+            TestingSleepReconnectionPolicy(0),
             AlwaysConnectedConnectivityManager(),
             ClientToServerNegotiator(),
             fakeSocket,
@@ -530,7 +510,7 @@ void main() {
     final joinResult = conn
         .getManagerById<MUCManager>(mucManager)!
         .joinRoom(roomJid, 'test', maxHistoryStanzas: 0);
-    await Future<void>.delayed(const Duration(seconds: 1));
+    await pumpEventQueue();
 
     fakeSocket
       ..injectRawXml('''
@@ -593,7 +573,7 @@ void main() {
         </presence>
         ''');
 
-    await Future<void>.delayed(const Duration(seconds: 2));
+    await pumpEventQueue();
     expect(event != null, true);
     expect(event!.nick, 'secondwitch');
 
@@ -648,11 +628,7 @@ void main() {
   </stream:features>
 ''',
       ),
-      StanzaExpectation(
-        '<iq xmlns="jabber:client" type="set" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"/></iq>',
-        '<iq xmlns="jabber:client" type="result" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"><jid>polynomdivision@test.server/MU29eEZn</jid></bind></iq>',
-        ignoreId: true,
-      ),
+      bindExchange('polynomdivision@test.server'),
       StanzaExpectation(
         '<presence to="channel@muc.example.org/test" xmlns="jabber:client"><x xmlns="http://jabber.org/protocol/muc"><history maxstanzas="0"/></x></presence>',
         '',
@@ -661,7 +637,7 @@ void main() {
     ]);
     final conn =
         XmppConnection(
-            TestingSleepReconnectionPolicy(1),
+            TestingSleepReconnectionPolicy(0),
             AlwaysConnectedConnectivityManager(),
             ClientToServerNegotiator(),
             fakeSocket,
@@ -685,7 +661,7 @@ void main() {
     final joinResult = conn
         .getManagerById<MUCManager>(mucManager)!
         .joinRoom(roomJid, 'test', maxHistoryStanzas: 0);
-    await Future<void>.delayed(const Duration(seconds: 1));
+    await pumpEventQueue();
 
     fakeSocket
       ..injectRawXml('''
@@ -749,7 +725,7 @@ void main() {
         </presence>
         ''');
 
-    await Future<void>.delayed(const Duration(seconds: 2));
+    await pumpEventQueue();
     expect(event != null, true);
     expect(event!.oldNick, 'firstwitch');
     expect(event!.newNick, 'papatutuwawa');

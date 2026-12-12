@@ -3,38 +3,33 @@ import 'package:test/test.dart';
 import 'package:moxxmpp/src/util/wait.dart';
 
 void main() {
-  test('Test adding and resolving', () async {
-    // ID -> Milliseconds since epoch
+  test('resolve releases only the callers sharing the same key', () async {
     final tracker = WaitForTracker<int, int>();
-
-    var r2 = 0;
-    var r3 = 0;
-
-    // Queue some jobs
-    final r1 = await tracker.waitFor(0);
-    expect(r1, null);
-
-    // ignore: unawaited_futures
-    tracker.waitFor(0).then((result) async {
-      expect(result != null, true);
-      r2 = await result!;
-    });
-
-    // ignore: unawaited_futures
-    tracker.waitFor(0).then((result) async {
-      expect(result != null, true);
-      r3 = await result!;
-    });
-
-    final c = await tracker.waitFor(1);
-    expect(c, null);
-
-    // Resolve jobs
+    expect(await tracker.waitFor(0), isNull);
+    final first = await tracker.waitFor(0);
+    final second = await tracker.waitFor(0);
+    expect(await tracker.waitFor(1), isNull);
     await tracker.resolve(0, 42);
+    expect(await first, 42);
+    expect(await second, 42);
+    expect(tracker.hasTasksRunning(), isTrue);
     await tracker.resolve(1, 25);
     await tracker.resolve(2, -1);
-
-    expect(r2, 42);
-    expect(r3, 42);
+    expect(tracker.hasTasksRunning(), isFalse);
   });
+
+  test(
+    'reconnect releases discovery waiters and permits a fresh lookup',
+    () async {
+      final tracker = WaitForTracker<int, int>();
+      await tracker.waitFor(0);
+      final waiting = await tracker.waitFor(0);
+      await tracker.waitFor(1);
+      await tracker.resolveAll(-1);
+      expect(await waiting, -1);
+      expect(tracker.hasTasksRunning(), isFalse);
+      await tracker.resolveAll(-1);
+      expect(await tracker.waitFor(0), isNull);
+    },
+  );
 }

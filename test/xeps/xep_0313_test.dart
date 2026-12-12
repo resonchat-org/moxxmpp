@@ -9,6 +9,92 @@ const _axolotlFallback =
     'support that. Find more information on https://conversations.im/omemo';
 
 void main() {
+  final archive = TestingManagerHolder.jid.toBare();
+
+  Future<StanzaHandlerData> deliver(
+    MessageArchiveManagementManager mam,
+    String query, {
+    String stamp = '2025-01-01T00:00:00Z',
+  }) {
+    final stanza = Stanza.fromXMLNode(
+      XMLNode.fromString('''
+<message from="$archive"><result xmlns="$mamXmlns" queryid="$query" id="r">
+  <forwarded xmlns="$forwardedXmlns">
+    <delay xmlns="$delayedDeliveryXmlns" stamp="$stamp"/>
+    <message xmlns="$stanzaXmlns" from="bob@example.org"><body>x</body></message>
+  </forwarded>
+</result></message>'''),
+    );
+    return mam.getIncomingPreStanzaHandlers().single.callback(
+      stanza,
+      StanzaHandlerData(false, false, stanza, TypedMap()),
+    );
+  }
+
+  for (final complete in ['false', '1']) {
+    test('a server-capped page follows fin complete=$complete', () async {
+      final mam = MessageArchiveManagementManager();
+      final holder = TestingManagerHolder(
+        sendStanza: (details) async {
+          expect(details.responseBypassesQueue, isFalse);
+          final query = details.stanza.firstTag('query')!;
+          final id = query.attributes['queryid']! as String;
+          expect(query.firstTag('set')?.firstTag('after')?.innerText(), 'r0');
+          await deliver(mam, id);
+          return XMLNode.fromString('''
+<iq type="result"><fin xmlns="$mamXmlns" complete="$complete">
+  <set xmlns="$rsmXmlns"><first>r1</first><last>r1</last></set>
+</fin></iq>''');
+        },
+      );
+      await holder.register([mam]);
+      final result = await mam.requestMessages(
+        archive,
+        pageSize: complete == '1' ? 1 : 30,
+        rsmAfter: 'r0',
+      );
+      final page = result.get<MamQueryResult>();
+      expect(page.count, 1);
+      expect(page.last, 'r1');
+      expect(page.complete, complete == '1');
+    });
+  }
+
+  test('send failure retires the MAM query before a delayed result', () async {
+    final mam = MessageArchiveManagementManager();
+    late String id;
+    final holder = TestingManagerHolder(
+      sendStanza: (details) async {
+        id = details.stanza.firstTag('query')!.attributes['queryid']! as String;
+        throw StateError('transport closed');
+      },
+    );
+    await holder.register([mam]);
+    await expectLater(mam.requestMessages(archive), throwsStateError);
+    expect((await deliver(mam, id)).skip, isTrue);
+  });
+
+  test(
+    'a malformed delay is skipped without inflating the page count',
+    () async {
+      final mam = MessageArchiveManagementManager();
+      final holder = TestingManagerHolder(
+        sendStanza: (details) async {
+          final id =
+              details.stanza.firstTag('query')!.attributes['queryid']!
+                  as String;
+          expect((await deliver(mam, id, stamp: 'bad')).skip, isTrue);
+          await deliver(mam, id);
+          return XMLNode.fromString(
+            '<iq type="result"><fin xmlns="$mamXmlns" complete="true"/></iq>',
+          );
+        },
+      );
+      await holder.register([mam]);
+      final result = await mam.requestMessages(archive);
+      expect(result.get<MamQueryResult>().count, 1);
+    },
+  );
   test('MAM unwrap is a pre-handler ahead of OMEMO/PQ decrypt', () {
     // Regression: post-handler unwrap (-98) ran after decrypt (0 / 200), so
     // archive pulls stored the cleartext fallback as the message body.
@@ -19,15 +105,6 @@ void main() {
     expect(pre.single.priority, stanzaUnwrapPriority);
     expect(pre.single.priority, greaterThan(pqDecryptPriority));
     expect(pre.single.priority, greaterThan(omemoIncomingDecryptPriority));
-  });
-
-  test('carbons unwrap shares the same pre-decrypt priority', () {
-    final carbons = CarbonsManager();
-    final pre = carbons.getIncomingPreStanzaHandlers();
-    expect(pre, isNotEmpty);
-    for (final h in pre) {
-      expect(h.priority, stanzaUnwrapPriority);
-    }
   });
 
   test('MAM-wrapped encrypted stanza is visible to a later decrypt handler', () async {

@@ -7,6 +7,7 @@ class StreamManagementState {
   const StreamManagementState(
     this.c2s,
     this.s2c, {
+    this.resource,
     this.streamResumptionLocation,
     this.streamResumptionId,
   });
@@ -16,6 +17,9 @@ class StreamManagementState {
 
   /// The counter of stanzas sent from the server to the client.
   final int s2c;
+
+  /// The binding belongs to the resumable stream, including after restart.
+  final String? resource;
 
   /// If set, the server's preferred location for resumption.
   final String? streamResumptionLocation;
@@ -32,6 +36,7 @@ class StreamManagementState {
     return StreamManagementState(
       c2s != _smNotSpecified ? c2s as int : this.c2s,
       s2c != _smNotSpecified ? s2c as int : this.s2c,
+      resource: resource,
       streamResumptionLocation: streamResumptionLocation != _smNotSpecified
           ? streamResumptionLocation as String?
           : this.streamResumptionLocation,

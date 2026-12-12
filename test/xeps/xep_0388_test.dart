@@ -1,5 +1,4 @@
 import 'package:collection/collection.dart';
-import 'package:moxlib/moxlib.dart';
 import 'package:test/test.dart';
 
 import 'package:moxxmpp/moxxmpp.dart';
@@ -93,14 +92,7 @@ void main() {
 </success>
         ''',
       ),
-      StanzaExpectation(
-        "<iq xmlns='jabber:client' type='set' id='aaaa'><bind xmlns='urn:ietf:params:xml:ns:xmpp-bind' /></iq>",
-        '''
-'<iq xmlns="jabber:client" type="result" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"><jid>polynomdivision@test.server/MU29eEZn</jid></bind></iq>',
-        ''',
-        adjustId: true,
-        ignoreId: true,
-      ),
+      bindExchange('polynomdivision@test.server'),
     ]);
     final conn =
         XmppConnection(
@@ -172,14 +164,7 @@ void main() {
         '<response xmlns="urn:xmpp:sasl:2">Yz1iaXdzLHI9ck9wck5HZndFYmVSV2diTkVrcU8laHZZRHBXVWEyUmFUQ0FmdXhGSWxqKWhObEYkazAscD1kSHpiWmFwV0lrNGpVaE4rVXRlOXl0YWc5empmTUhnc3FtbWl6N0FuZFZRPQ==</response>',
         '<success xmlns="urn:xmpp:sasl:2"><additional-data>dj02cnJpVFJCaTIzV3BSUi93dHVwK21NaFVaVW4vZEI1bkxUSlJzamw5NUc0PQ==</additional-data><authorization-identifier>user@server</authorization-identifier></success>',
       ),
-      StanzaExpectation(
-        "<iq xmlns='jabber:client' type='set' id='aaaa'><bind xmlns='urn:ietf:params:xml:ns:xmpp-bind' /></iq>",
-        '''
-'<iq xmlns="jabber:client" type="result" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"><jid>polynomdivision@test.server/MU29eEZn</jid></bind></iq>',
-        ''',
-        adjustId: true,
-        ignoreId: true,
-      ),
+      bindExchange('user@server'),
     ]);
     final conn =
         XmppConnection(
@@ -257,14 +242,7 @@ void main() {
         '<response xmlns="urn:xmpp:sasl:2">Yz1iaXdzLHI9ZnlrbytkMmxiYkZnT05Sdjlxa3hkYXdMM3JmY05IWUpZMVpWdldWczdqLHA9djBYOHYzQnoyVDBDSkdiSlF5RjBYK0hJNFRzPQ==</response>',
         '<success xmlns="urn:xmpp:sasl:2"><additional-data>dj1ybUY5cHFWOFM3c3VBb1pXamE0ZEpSa0ZzS1E9</additional-data><authorization-identifier>user@server</authorization-identifier></success>',
       ),
-      StanzaExpectation(
-        "<iq xmlns='jabber:client' type='set' id='aaaa'><bind xmlns='urn:ietf:params:xml:ns:xmpp-bind' /></iq>",
-        '''
-'<iq xmlns="jabber:client" type="result" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"><jid>polynomdivision@test.server/MU29eEZn</jid></bind></iq>',
-        ''',
-        adjustId: true,
-        ignoreId: true,
-      ),
+      bindExchange('user@server'),
     ]);
     final conn =
         XmppConnection(
@@ -420,14 +398,7 @@ void main() {
 </success>
         ''',
       ),
-      StanzaExpectation(
-        "<iq xmlns='jabber:client' type='set' id='aaaa'><bind xmlns='urn:ietf:params:xml:ns:xmpp-bind' /></iq>",
-        '''
-'<iq xmlns="jabber:client" type="result" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"><jid>polynomdivision@test.server/MU29eEZn</jid></bind></iq>',
-        ''',
-        adjustId: true,
-        ignoreId: true,
-      ),
+      bindExchange('polynomdivision@test.server'),
     ]);
     final conn =
         XmppConnection(
@@ -504,14 +475,7 @@ void main() {
 </success>
         ''',
       ),
-      StanzaExpectation(
-        "<iq xmlns='jabber:client' type='set' id='aaaa'><bind xmlns='urn:ietf:params:xml:ns:xmpp-bind' /></iq>",
-        '''
-'<iq xmlns="jabber:client" type="result" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"><jid>polynomdivision@test.server/MU29eEZn</jid></bind></iq>',
-        ''',
-        adjustId: true,
-        ignoreId: true,
-      ),
+      bindExchange('polynomdivision@test.server'),
     ]);
     final conn =
         XmppConnection(

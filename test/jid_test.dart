@@ -4,6 +4,7 @@ import 'package:moxxmpp/moxxmpp.dart';
 
 void main() {
   test('Parse a full JID', () {
+    expect(JID.fromString('a@b/c').toBare(), JID.fromString('a@b'));
     final jid = JID.fromString('test@server/abc');
 
     expect(jid.local, 'test');

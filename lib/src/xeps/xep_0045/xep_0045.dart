@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:moxlib/moxlib.dart';
 import 'package:synchronized/synchronized.dart';
 
 import 'package:moxxmpp/src/events.dart';
@@ -14,6 +13,7 @@ import 'package:moxxmpp/src/namespaces.dart';
 import 'package:moxxmpp/src/presence.dart';
 import 'package:moxxmpp/src/stanza.dart';
 import 'package:moxxmpp/src/stringxml.dart';
+import 'package:moxxmpp/src/util/result.dart';
 import 'package:moxxmpp/src/xeps/xep_0030/types.dart';
 import 'package:moxxmpp/src/xeps/xep_0030/xep_0030.dart';
 import 'package:moxxmpp/src/xeps/xep_0045/errors.dart';

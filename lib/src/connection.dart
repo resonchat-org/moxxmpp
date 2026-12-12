@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:logging/logging.dart';
 import 'package:meta/meta.dart';
-import 'package:moxlib/moxlib.dart';
 import 'package:uuid/uuid.dart';
 
 import 'package:moxxmpp/src/awaiter.dart';
@@ -30,6 +29,7 @@ import 'package:moxxmpp/src/stanza.dart';
 import 'package:moxxmpp/src/stringxml.dart';
 import 'package:moxxmpp/src/util/incoming_queue.dart';
 import 'package:moxxmpp/src/util/queue.dart';
+import 'package:moxxmpp/src/util/result.dart';
 import 'package:moxxmpp/src/util/typed_map.dart';
 import 'package:moxxmpp/src/xeps/xep_0030/xep_0030.dart';
 import 'package:moxxmpp/src/xeps/xep_0198/xep_0198.dart';
@@ -95,7 +95,7 @@ class XmppConnection {
     );
 
     _stanzaAwaiter = StanzaAwaiter(
-      () => connectionSettings.jid.toBare().toString(),
+      () => connectionSettings.jid.withResource(_resource),
     );
     _incomingStanzaQueue = IncomingStanzaQueue(handleXmlStream, _stanzaAwaiter);
     _socketStream = _socket.getDataStream();
@@ -365,6 +365,10 @@ class XmppConnection {
     // Close the socket
     _socket.close();
 
+    if (!error.isRecoverable() ||
+        !(getStreamManagementManager()?.isStreamManagementEnabled() ?? false)) {
+      _stanzaAwaiter.cancelPending();
+    }
     if (!error.isRecoverable()) {
       // We cannot recover this error
       _log.severe(
@@ -437,16 +441,12 @@ class XmppConnection {
   /// Sends a stanza described by [details] to the server. Until sent, the stanza is
   /// kept in a queue, that is flushed after going online again. If Stream Management
   /// is active, stanza's acknowledgement is tracked.
-  // TODO(Unknown): if addId = false, the function crashes.
   Future<XMLNode?> sendStanza(StanzaDetails details) async {
-    assert(
-      implies(
-        details.awaitable,
-        details.stanza.id != null && details.stanza.id!.isNotEmpty ||
-            details.addId,
-      ),
-      'An awaitable stanza must have an id',
-    );
+    if (details.awaitable &&
+        !details.addId &&
+        (details.stanza.id ?? '').isEmpty) {
+      throw ArgumentError('An awaitable stanza must have an id');
+    }
 
     final completer = details.awaitable ? Completer<XMLNode>() : null;
     final entry = StanzaQueueEntry(details, completer);
@@ -507,62 +507,58 @@ class XmppConnection {
     );
     _log.fine('Done');
 
-    // Cancel sending, if the pre-send handlers indicated it.
-    if (data.cancel) {
-      _log.fine('A stanza handler indicated that it wants to cancel sending.');
-      await _sendEvent(StanzaSendingCancelledEvent(data));
+    if (details.forceEncryption && !data.encrypted && !data.cancel) {
+      data
+        ..cancel = true
+        ..cancelReason = StateError('Required encryption was not applied');
+    }
 
-      // Resolve the future, if one was given.
-      if (details.awaitable) {
-        entry.completer!.complete(
-          Stanza(
-            tag: data.stanza.tag,
-            to: data.stanza.from,
-            from: data.stanza.to,
-            attributes: <String, String>{
-              'type': 'error',
-              if (data.stanza.id != null) 'id': data.stanza.id!,
-            },
-          ),
-        );
-      }
+    // Device discovery or encryption can outlive the connection. Do not
+    // register a waiter or count an unsent stanza as sent.
+    if (!data.cancel && !await _canSendData()) {
+      data
+        ..cancel = true
+        ..cancelReason = StateError('Connection closed before send');
+    }
+
+    if (data.cancel) {
+      entry.cancel(data.stanza);
+      await _sendEvent(StanzaSendingCancelledEvent(data));
       return;
     }
 
-    // Log the (raw) stanza
-    final prefix = data.encrypted ? '(Encrypted) ' : '';
-    _log.finest('==> $prefix${newStanza.toXml()}');
-
+    final wire = data.stanza.toXml();
     if (details.awaitable) {
-      await _stanzaAwaiter
-          .addPending(
-            // A stanza with no to attribute is for direct processing by the server. As such,
-            // we can correlate it by just *assuming* we have that attribute
-            // (RFC 6120 Section 8.1.1.1)
-            data.stanza.to,
-            data.stanza.id!,
-            data.stanza.tag,
-            responseCanBypassQueue: details.responseBypassesQueue,
-          )
-          .then((result) {
-            entry.completer!.complete(result);
-          });
+      final response = _stanzaAwaiter.addPending(
+        data.stanza.to,
+        data.stanza.id!,
+        data.stanza.tag,
+        responseCanBypassQueue: details.responseBypassesQueue,
+      );
+      entry.completer!.complete(response);
     }
 
-    if (await _canSendData()) {
-      _socket.write(data.stanza.toXml());
-    } else {
-      _log.fine('Not sending data as _canSendData() returned false.');
+    try {
+      if (!_socket.write(wire)) {
+        throw StateError('Socket rejected the stanza');
+      }
+    } catch (error) {
+      if (details.awaitable) _stanzaAwaiter.cancel(data.stanza);
+      data
+        ..cancel = true
+        ..cancelReason = error;
+      await _sendEvent(StanzaSendingCancelledEvent(data));
+      return;
     }
 
-    // Run post-send handlers
+    // Stream management must replay exactly what we wrote, including ciphertext.
     _log.fine('Running post stanza handlers..');
     await _runOutgoingPostStanzaHandlers(
-      newStanza,
+      data.stanza,
       initial: StanzaHandlerData(
         false,
         false,
-        newStanza,
+        data.stanza,
         details.postSendExtensions ?? TypedMap<StanzaHandlerExtension>(),
         encrypted: data.encrypted,
       ),
@@ -594,6 +590,11 @@ class XmppConnection {
     // Enable reconnections
     if (_enableReconnectOnSuccess) {
       await _reconnectionPolicy.setShouldReconnect(true);
+    }
+
+    // A fresh binding cannot deliver responses from the expired stream.
+    if (!(getStreamManagementManager()?.streamResumed ?? false)) {
+      _stanzaAwaiter.cancelPending();
     }
 
     // Tell consumers of the event stream that we're done with stream feature
@@ -673,6 +674,7 @@ class XmppConnection {
     List<_StanzaHandlerWrapper> handlers,
     Stanza stanza, {
     StanzaHandlerData? initial,
+    bool cancelOnError = false,
   }) async {
     var state = initial ?? StanzaHandlerData(false, false, stanza, TypedMap());
     for (final handlerRaw in handlers) {
@@ -689,6 +691,11 @@ class XmppConnection {
               'Handler from $managerName for ${stanza.tag} (${stanza.attributes["id"]}) failed with "$ex"',
             )
             ..severe('Stacktrace:\n$st');
+          if (cancelOnError) {
+            state
+              ..cancel = true
+              ..cancelReason = ex;
+          }
         }
         if (state.done || state.cancel) {
           _log.finest(
@@ -725,6 +732,7 @@ class XmppConnection {
       _outgoingPreStanzaHandlers,
       stanza,
       initial: initial,
+      cancelOnError: true,
     );
   }
 
@@ -766,12 +774,13 @@ class XmppConnection {
     // Run the incoming stanza handlers and bounce with an error if no manager handled
     // it.
     final incomingPreHandlers = await _runIncomingPreStanzaHandlers(stanza);
-    final prefix =
-        incomingPreHandlers.encrypted &&
-            incomingPreHandlers.encryptionError == null
-        ? '(Encrypted) '
-        : '';
-    _log.finest('<== $prefix${incomingPreHandlers.stanza.toXml()}');
+    // Pre-handlers may have replaced the ciphertext with private message
+    // content. Keep decrypted data out of the connection trace.
+    if (incomingPreHandlers.encrypted) {
+      _log.finest('<== (Encrypted) ${stanza.tag} (${stanza.id})');
+    } else {
+      _log.finest(() => '<== ${incomingPreHandlers.stanza.toXml()}');
+    }
 
     if (incomingPreHandlers.skip) {
       _log.fine(
@@ -889,6 +898,8 @@ class XmppConnection {
     _socket.close();
 
     if (triggeredByUser) {
+      _stanzaAwaiter.cancelPending();
+      await _stanzaQueue.clear();
       // Clear Stream Management state, if available
       await getStreamManagementManager()?.resetState();
     }
@@ -936,11 +947,22 @@ class XmppConnection {
     final smManager = getStreamManagementManager();
     var host = connectionSettings.host;
     var port = connectionSettings.port;
-    if (smManager?.state.streamResumptionLocation != null) {
-      // TODO(Unknown): Maybe wrap this in a try catch?
-      final parsed = Uri.parse(smManager!.state.streamResumptionLocation!);
-      host = parsed.host;
-      port = parsed.port;
+    final location = smManager?.state.streamResumptionLocation;
+    if (location != null && location.isNotEmpty) {
+      // A host:port pair is a URI authority. Parsing it as a URI would
+      // interpret the hostname as the scheme and yield an empty host.
+      final parsed = Uri.tryParse(
+        location.contains('://') ? location : '//$location',
+      );
+      if (parsed != null &&
+          parsed.host.isNotEmpty &&
+          parsed.userInfo.isEmpty &&
+          parsed.hasPort &&
+          parsed.port > 0 &&
+          parsed.port <= 65535) {
+        host = parsed.host;
+        port = parsed.port;
+      }
     }
 
     final result = await _socket.connect(

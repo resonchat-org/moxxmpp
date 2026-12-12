@@ -47,11 +47,7 @@ void main() {
   </stream:features>
 ''',
       ),
-      StanzaExpectation(
-        '<iq xmlns="jabber:client" type="set" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"/></iq>',
-        '<iq xmlns="jabber:client" type="result" id="a"><bind xmlns="urn:ietf:params:xml:ns:xmpp-bind"><jid>polynomdivision@test.server/MU29eEZn</jid></bind></iq>',
-        ignoreId: true,
-      ),
+      bindExchange('polynomdivision@test.server'),
     ]);
     final conn =
         XmppConnection(
@@ -93,7 +89,7 @@ void main() {
 </message>
 ''');
 
-    await Future<void>.delayed(const Duration(seconds: 2));
+    await pumpEventQueue();
     expect(
       messageEvent!.extensions.get<MessageProcessingHintData>()!.hints.contains(
         MessageProcessingHint.noCopies,

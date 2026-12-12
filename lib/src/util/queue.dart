@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 
+import 'package:logging/logging.dart';
 import 'package:meta/meta.dart';
 import 'package:synchronized/synchronized.dart';
 
@@ -15,6 +16,18 @@ class StanzaQueueEntry {
 
   /// The [Completer] to resolve when the response is received.
   final Completer<XMLNode>? completer;
+
+  void cancel(Stanza stanza) {
+    completer?.complete(
+      Stanza(
+        tag: stanza.tag,
+        to: stanza.from,
+        from: stanza.to,
+        id: stanza.id,
+        type: 'error',
+      ),
+    );
+  }
 }
 
 /// A function that is executed when a job is popped from the queue.
@@ -24,8 +37,7 @@ typedef SendStanzaFunction = Future<void> Function(StanzaQueueEntry);
 /// the [SendStanzaFunction] can be executed.
 typedef CanSendCallback = Future<bool> Function();
 
-/// A (hopefully) async-safe queue that attempts to force
-/// in-order execution of its jobs.
+/// Sends queued stanzas in order, allowing live IQ requests during encryption.
 class AsyncStanzaQueue {
   AsyncStanzaQueue(this._sendStanzaFunction, this._canSendCallback);
 
@@ -43,38 +55,59 @@ class AsyncStanzaQueue {
   @visibleForTesting
   Queue<StanzaQueueEntry> get queue => _queue;
 
-  /// Adds a job [entry] to the queue.
-  Future<void> enqueueStanza(StanzaQueueEntry entry) async {
-    await _lock.synchronized(() async {
+  bool _running = false;
+  final Logger _log = Logger('AsyncStanzaQueue');
+
+  Future<void> enqueueStanza(StanzaQueueEntry entry) {
+    return _lock.synchronized(() async {
+      // Encryption may await device discovery or a bundle IQ. Blocking that
+      // IQ behind the message would deadlock the sender.
+      if (_running &&
+          entry.details.stanza.tag == 'iq' &&
+          entry.details.awaitable &&
+          await _canSendCallback()) {
+        unawaited(_send(entry));
+        return;
+      }
       _queue.add(entry);
-
-      if (_queue.isNotEmpty && await _canSendCallback()) {
-        unawaited(_runJob(_queue.removeFirst()));
-      }
+      await _startNext();
     });
   }
 
-  Future<void> clear() async {
-    await _lock.synchronized(_queue.clear);
+  Future<void> clear() => _lock.synchronized(() {
+    for (final entry in _queue) {
+      entry.cancel(entry.details.stanza);
+    }
+    _queue.clear();
+  });
+
+  Future<void> restart() => _lock.synchronized(_startNext);
+
+  // Called under _lock. The actual send must run outside the critical section.
+  Future<void> _startNext() async {
+    if (_running || _queue.isEmpty || !await _canSendCallback()) return;
+    _running = true;
+    unawaited(_runJob(_queue.removeFirst()));
   }
 
-  Future<void> _runJob(StanzaQueueEntry details) async {
-    await _sendStanzaFunction(details);
-
-    await _lock.synchronized(() async {
-      if (_queue.isNotEmpty && await _canSendCallback()) {
-        unawaited(_runJob(_queue.removeFirst()));
+  Future<void> _send(StanzaQueueEntry entry) async {
+    try {
+      await _sendStanzaFunction(entry);
+    } catch (error, stack) {
+      final completer = entry.completer;
+      if (completer != null && !completer.isCompleted) {
+        completer.completeError(error, stack);
+      } else {
+        _log.severe('Stanza send failed', error, stack);
       }
-    });
+    }
   }
 
-  Future<void> restart() async {
-    if (!(await _canSendCallback())) return;
-
+  Future<void> _runJob(StanzaQueueEntry entry) async {
+    await _send(entry);
     await _lock.synchronized(() {
-      if (_queue.isNotEmpty) {
-        unawaited(_runJob(_queue.removeFirst()));
-      }
+      _running = false;
+      return _startNext();
     });
   }
 }

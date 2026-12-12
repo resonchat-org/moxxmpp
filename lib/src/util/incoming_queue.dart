@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:collection';
 
 import 'package:logging/logging.dart';
 import 'package:synchronized/synchronized.dart';
@@ -12,74 +11,36 @@ import 'package:moxxmpp/src/parser.dart';
 class IncomingStanzaQueue {
   IncomingStanzaQueue(this._callback, this._stanzaAwaiter);
 
-  /// The queue for storing the completer of each
-  /// incoming stanza (or stream object to be precise).
-  /// Only access while holding the lock [_lock].
-  final Queue<Completer<void>> _queue = Queue();
-
-  /// Flag indicating whether a callback is already running (true)
-  /// or not. "a callback" and not "the callback" because awaited stanzas
-  /// are allowed to bypass the queue.
-  /// Only access while holding the lock [_lock].
-  bool _isRunning = false;
+  // Admission must stay open while a handler waits for a bypassable IQ.
+  final Lock _admission = Lock();
+  final Lock _processing = Lock();
 
   /// The function to call to process an incoming stream object.
   final Future<void> Function(XMPPStreamObject) _callback;
-
-  /// Lock guarding both [_queue] and [_isRunning].
-  final Lock _lock = Lock();
 
   /// Logger.
   final Logger _log = Logger('IncomingStanzaQueue');
 
   final StanzaAwaiter _stanzaAwaiter;
 
-  Future<void> _processStreamObject(
-    Future<void>? future,
-    XMPPStreamObject object,
-  ) async {
-    if (future == null) {
-      if (object is XMPPStreamElement) {
-        _log.finest(
-          'Bypassing queue for ${object.node.tag} (${object.node.attributes["id"]})',
-        );
-      }
-      return _callback(object);
+  Future<void> _processStreamObject(XMPPStreamObject object) async {
+    try {
+      await _callback(object);
+    } catch (error, stack) {
+      _log.severe('Incoming stream handler failed', error, stack);
     }
-
-    // Wait for our turn.
-    await future;
-
-    // Run the callback.
-    await _callback(object);
-
-    // Run the next entry.
-    await _lock.synchronized(() {
-      if (_queue.isNotEmpty) {
-        _queue.removeFirst().complete();
-      } else {
-        _isRunning = false;
-      }
-    });
   }
 
-  Future<void> addStanza(List<XMPPStreamObject> objects) async {
-    await _lock.synchronized(() async {
+  Future<void> addStanza(List<XMPPStreamObject> objects) {
+    return _admission.synchronized(() async {
       for (final object in objects) {
         if (await canBypassQueue(object)) {
-          unawaited(_processStreamObject(null, object));
-          continue;
-        }
-
-        final completer = Completer<void>();
-        if (_isRunning) {
-          _queue.add(completer);
+          unawaited(_processStreamObject(object));
         } else {
-          _isRunning = true;
-          completer.complete();
+          unawaited(
+            _processing.synchronized(() => _processStreamObject(object)),
+          );
         }
-
-        unawaited(_processStreamObject(completer.future, object));
       }
     });
   }

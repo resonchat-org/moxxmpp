@@ -13,4 +13,6 @@ Documentation is available [here](https://docs.moxxy.org/moxxmpp/index.html).
 
 ## License
 
-See `./LICENSE`.
+This fork includes [moxlib](https://codeberg.org/moxxy/moxlib)'s
+`lib/src/util/result.dart` and ships with the [GPL-3.0 license](LICENSE).
+The [upstream MIT notice](LICENSE.upstream) applies to the original moxxmpp code.
