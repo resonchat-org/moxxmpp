@@ -131,6 +131,13 @@ class EntityCapabilitiesManager extends XmppManagerBase {
     return _capabilityHash!;
   }
 
+  Future<void> refreshFeatures() async {
+    _capabilityHash = null;
+    getAttributes()
+        .getManagerById<DiscoManager>(discoManager)
+        ?.registerInfoCallback(await _getNode(), _onInfoQuery);
+  }
+
   Future<String> _getNode() async {
     final hash = await getCapabilityHash();
     return '$_capabilityHashBase#$hash';

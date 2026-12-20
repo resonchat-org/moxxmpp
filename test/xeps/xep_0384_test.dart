@@ -82,6 +82,45 @@ void main() {
     sm = StreamManagementManager();
   });
 
+  test(
+    'Jingle fingerprint round trip is bound to the selected OMEMO device',
+    () async {
+      const sender = 'alice@example.org';
+      final alice = await AxolotlDevice.generateNewDevice(
+        sender,
+        preKeyCount: 1,
+      );
+      final bob = await AxolotlDevice.generateNewDevice(peer, preKeyCount: 1);
+      OmemoManager pair(AxolotlDevice local, AxolotlDevice other) {
+        final manager = AxolotlOmemoManager(
+          local,
+          fetchDeviceList: (_) async => [await other.deviceId],
+          fetchBundle: (_, _) => other.toBundle(),
+        );
+        return OmemoManager(() async => manager, (_, _) async => true);
+      }
+
+      final a = pair(alice, bob);
+      final b = pair(bob, alice);
+      final encrypted = await a.sealFingerprint(
+        peer,
+        await bob.deviceId,
+        'AA:BB',
+      );
+      expect(encrypted.toXml(), isNot(contains('AA:BB')));
+      final opened = await b.openFingerprint(
+        sender,
+        XMLNode.fromString(encrypted.toXml()),
+      );
+      expect(opened.value, 'AA:BB');
+      expect(opened.device, await alice.deviceId);
+      await expectLater(
+        a.sealFingerprint(peer, (await bob.deviceId) + 1, 'AA:BB'),
+        throwsStateError,
+      );
+    },
+  );
+
   Future<void> register(OmemoManager manager) async {
     await connection.registerManagers([sm, manager]);
     await sm.onXmppEvent(StreamManagementEnabledEvent(resource: 'mobile'));

@@ -167,6 +167,9 @@ class DiscoManager extends XmppManagerBase {
 
   /// Adds a list of features to the possible disco info response.
   /// This function only adds features that are not already present in the disco features.
+  void removeFeatures(List<String> features) =>
+      _features.removeWhere(features.contains);
+
   void addFeatures(List<String> features) {
     for (final feat in features) {
       if (!_features.contains(feat)) {

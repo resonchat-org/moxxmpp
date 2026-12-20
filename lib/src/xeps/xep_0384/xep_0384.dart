@@ -160,6 +160,56 @@ class OmemoManager extends XmppManagerBase {
     return true;
   }
 
+  /// Conversations OMEMO DTLS-SRTP verification uses the same encrypted
+  /// element as a message, but only for the resource that accepted the call.
+  Future<XMLNode> sealFingerprint(String jid, int device, String value) async {
+    final om = await _getOmemoManager();
+    final result = await om.onOutgoingStanza(
+      axolotl.AxolotlOutgoingStanza(
+        recipientJids: [jid],
+        recipientDevice: device,
+        payload: utf8.encode(value),
+      ),
+    );
+    if (!result.canSend ||
+        result.encryptedKeys[jid]?.singleOrNull?.rid != device) {
+      throw StateError('Untrusted or unavailable call device');
+    }
+    return _buildEncryptedElement(result, await om.getDeviceId());
+  }
+
+  Future<({int device, String value})> openFingerprint(
+    String jid,
+    XMLNode encrypted,
+  ) async {
+    final header = encrypted.findTags('header').single;
+    final device = int.parse(header.attributes['sid'] as String);
+    final om = await _getOmemoManager();
+    if (!(await om.fetchDeviceList(jid) ?? []).contains(device)) {
+      throw StateError('Untrusted call device');
+    }
+    final result = await om.onIncomingStanza(
+      axolotl.AxolotlIncomingStanza(
+        bareSenderJid: jid,
+        senderDeviceId: device,
+        keys: [
+          for (final key in header.findTags('key'))
+            axolotl.AxolotlEncryptedKey(
+              int.parse(key.attributes['rid'] as String),
+              key.innerText(),
+              const ['true', '1'].contains(key.attributes['prekey']),
+            ),
+        ],
+        iv: base64Decode(header.findTags('iv').single.innerText()),
+        payload: base64Decode(encrypted.findTags('payload').single.innerText()),
+      ),
+    );
+    if (result.error != null || result.payload == null) {
+      throw StateError('Invalid call fingerprint');
+    }
+    return (device: device, value: result.payload!);
+  }
+
   XMLNode _buildEncryptedElement(
     axolotl.AxolotlEncryptionResult result,
     int deviceId,
