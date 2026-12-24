@@ -18,6 +18,7 @@ const jingleNs = 'urn:xmpp:jingle:1';
 const jmiNs = 'urn:xmpp:jingle-message:0';
 const rtpNs = 'urn:xmpp:jingle:apps:rtp:1';
 const rtpAudioNs = 'urn:xmpp:jingle:apps:rtp:audio';
+const rtpVideoNs = 'urn:xmpp:jingle:apps:rtp:video';
 const rtpInfoNs = 'urn:xmpp:jingle:apps:rtp:info:1';
 const iceNs = 'urn:xmpp:jingle:transports:ice-udp:1';
 const dtlsNs = 'urn:xmpp:jingle:apps:dtls:0';
@@ -81,6 +82,7 @@ class JingleManager extends XmppManagerBase {
     jmiNs,
     rtpNs,
     rtpAudioNs,
+    rtpVideoNs,
     iceNs,
     dtlsNs,
     omemoDtlsNs,
@@ -151,8 +153,12 @@ class JingleManager extends XmppManagerBase {
     String id,
     String action, {
     int? device,
+    List<String> media = const ['audio'],
   }) async {
     if (!enabled()) return;
+    if (media.any((m) => m != 'audio' && m != 'video')) {
+      throw ArgumentError.value(media, 'media', 'Unsupported Jingle media');
+    }
     await getAttributes().sendStanza(
       StanzaDetails(
         Stanza.message(
@@ -171,11 +177,14 @@ class JingleManager extends XmppManagerBase {
                     attributes: {'id': '$device'},
                   ),
                 if (action == 'propose')
-                  XMLNode.xmlns(
-                    tag: 'description',
-                    xmlns: rtpNs,
-                    attributes: {'media': 'audio'},
-                  ),
+                  for (final kind in media)
+                    XMLNode.xmlns(
+                      tag: 'description',
+                      xmlns: rtpNs,
+                      attributes: {'media': kind},
+                    ),
+                if (action == 'retract' || action == 'reject')
+                  XMLNode.xmlns(tag: 'description', xmlns: rtpNs),
               ],
             ),
             XMLNode.xmlns(tag: 'store', xmlns: 'urn:xmpp:hints'),
