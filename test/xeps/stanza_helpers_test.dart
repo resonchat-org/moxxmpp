@@ -68,8 +68,38 @@ void main() {
       stanza,
       StanzaHandlerData(false, false, stanza, TypedMap()),
     );
-    expect(state.extensions.get<DelayedMessage>(), isNotNull);
+    expect(
+      state.extensions.get<DelayedMessage>()?.timestamp,
+      DateTime.utc(2026),
+    );
     expect(state.extensions.get<DelayedDeliveryData>(), isNull);
+  });
+
+  test('display time uses the earliest valid delay across hops', () async {
+    final stanza = Stanza.message(
+      children: [
+        for (final stamp in [
+          'invalid',
+          '2026-03-01T00:00:00Z',
+          '2026-01-01T00:00:00Z',
+          '2026-02-01T00:00:00Z',
+        ])
+          XMLNode.xmlns(
+            tag: 'delay',
+            xmlns: delayedDeliveryXmlns,
+            attributes: {'stamp': stamp},
+          ),
+      ],
+    );
+    final handler = DelayedDeliveryManager().getIncomingStanzaHandlers().single;
+    final state = await handler.callback(
+      stanza,
+      StanzaHandlerData(false, false, stanza, TypedMap()),
+    );
+    expect(
+      state.extensions.get<DelayedMessage>()?.timestamp,
+      DateTime.utc(2026),
+    );
   });
 
   test('ping uses an unencrypted server IQ', () {

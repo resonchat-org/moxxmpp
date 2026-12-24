@@ -11,7 +11,10 @@ import 'package:moxxmpp/src/stanza.dart';
 
 /// Marks a delayed stanza even when its optional sender is absent.
 class DelayedMessage implements StanzaHandlerExtension {
-  const DelayedMessage();
+  const DelayedMessage([this.timestamp]);
+
+  /// Earliest valid delay for display, including delays without a sender.
+  final DateTime? timestamp;
 }
 
 @immutable
@@ -46,14 +49,22 @@ class DelayedDeliveryManager extends XmppManagerBase {
     Stanza stanza,
     StanzaHandlerData state,
   ) async {
-    final delay = stanza.firstTag('delay', xmlns: delayedDeliveryXmlns)!;
-
-    state.extensions.set(const DelayedMessage());
-    final from = delay.attributes['from'] as String?;
-    final stamp = DateTime.tryParse(delay.attributes['stamp'] as String? ?? '');
-    if (from != null && from.isNotEmpty && stamp != null) {
-      state.extensions.set(DelayedDeliveryData(JID.fromString(from), stamp));
+    DateTime? earliest;
+    final delays = stanza.findTags('delay', xmlns: delayedDeliveryXmlns);
+    for (final delay in delays) {
+      final stamp = DateTime.tryParse(
+        delay.attributes['stamp'] as String? ?? '',
+      );
+      if (stamp == null) continue;
+      if (earliest == null || stamp.isBefore(earliest)) earliest = stamp;
+      // Preserve the first tag's attribution independently of display time.
+      if (!identical(delay, delays.first)) continue;
+      final from = delay.attributes['from'] as String?;
+      if (from != null && from.isNotEmpty) {
+        state.extensions.set(DelayedDeliveryData(JID.fromString(from), stamp));
+      }
     }
+    state.extensions.set(DelayedMessage(earliest));
     return state;
   }
 }
