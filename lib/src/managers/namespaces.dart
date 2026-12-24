@@ -6,6 +6,7 @@ const presenceManager = 'org.moxxmpp.presencemanager';
 const idleManager = 'org.moxxmpp.idlemanager';
 const csiManager = 'org.moxxmpp.csimanager';
 const carbonsManager = 'org.moxxmpp.carbonsmanager';
+const annotationsManager = 'org.moxxmpp.annotationsmanager';
 const vcardManager = 'org.moxxmpp.vcardmanager';
 const pubsubManager = 'org.moxxmpp.pubsubmanager';
 const userAvatarManager = 'org.moxxmpp.useravatarmanager';
@@ -43,3 +44,5 @@ const directMucInvitationManager = 'org.moxxmpp.directmucinvitationmanager';
 const mamManager = 'org.moxxmpp.mammanager';
 const inBandRegistrationManager = 'org.moxxmpp.inbandregistrationmanager';
 const bookmarksManager = 'org.moxxmpp.bookmarksmanager';
+
+const threadManagerId = 'org.moxxmpp.threadmanager';

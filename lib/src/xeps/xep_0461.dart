@@ -41,6 +41,37 @@ class ReplyData implements StanzaHandlerExtension {
   /// [MessageBodyData], never from this field (Conversations sends one body).
   final String? body;
 
+  /// Encodes reply metadata and its optional fallback range.
+  List<XMLNode> toXML() {
+    // Only <reply> and <fallback>. The message body is owned by
+    // MessageBodyData (MessageManager) — emitting another <body/> here
+    // duplicated Conversations' single body and broke last-body clients.
+    return [
+      XMLNode.xmlns(
+        tag: 'reply',
+        xmlns: replyXmlns,
+        attributes: {
+          // The to attribute is optional
+          if (jid != null) 'to': jid!.toString(),
+
+          'id': id,
+        },
+      ),
+      if (start != null && end != null)
+        XMLNode.xmlns(
+          tag: 'fallback',
+          xmlns: fallbackIndicationXmlns,
+          attributes: {'for': replyXmlns},
+          children: [
+            XMLNode(
+              tag: 'body',
+              attributes: {'start': start!.toString(), 'end': end!.toString()},
+            ),
+          ],
+        ),
+    ];
+  }
+
   /// Convert a validated XEP-0461 code-point range into Dart string offsets.
   /// [text] can be the decrypted message instead of the wire fallback body.
   ({int start, int end})? fallbackRange(String text) {
@@ -121,36 +152,7 @@ class MessageRepliesManager extends XmppManagerBase {
     if (data == null) {
       return [];
     }
-    // Only <reply> and <fallback>. The message body is owned by
-    // MessageBodyData (MessageManager) — emitting another <body/> here
-    // duplicated Conversations' single body and broke last-body clients.
-    return [
-      XMLNode.xmlns(
-        tag: 'reply',
-        xmlns: replyXmlns,
-        attributes: {
-          // The to attribute is optional
-          if (data.jid != null) 'to': data.jid!.toString(),
-
-          'id': data.id,
-        },
-      ),
-      if (data.start != null && data.end != null)
-        XMLNode.xmlns(
-          tag: 'fallback',
-          xmlns: fallbackIndicationXmlns,
-          attributes: {'for': replyXmlns},
-          children: [
-            XMLNode(
-              tag: 'body',
-              attributes: {
-                'start': data.start!.toString(),
-                'end': data.end!.toString(),
-              },
-            ),
-          ],
-        ),
-    ];
+    return data.toXML();
   }
 
   Future<StanzaHandlerData> _onMessage(

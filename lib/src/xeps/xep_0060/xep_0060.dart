@@ -65,6 +65,12 @@ class PubSubItem {
   final String node;
   final XMLNode payload;
 
+  static PubSubItem? _parse(String node, XMLNode item) {
+    final id = item.attributes['id'];
+    if (id is! String || id.isEmpty || item.children.isEmpty) return null;
+    return PubSubItem(id: id, node: node, payload: item.children.first);
+  }
+
   @override
   String toString() => '$id: ${payload.toXml()}';
 }
@@ -91,33 +97,25 @@ class PubSubManager extends XmppManagerBase {
   ) async {
     logger.finest('Received PubSub event');
     final event = message.firstTag('event', xmlns: pubsubEventXmlns)!;
-    final from = message.attributes['from']! as String;
+    final from = message.attributes['from'];
+    if (from is! String || from.isEmpty) return state..done = true;
 
     // Node deleted / purged — no items payload.
     final delete = event.firstTag('delete');
-    if (delete != null) {
-      getAttributes().sendEvent(
-        PubSubNodeDeletedEvent(
-          node: delete.attributes['node']! as String,
-          from: from,
-        ),
-      );
+    if (delete?.attributes['node'] case final String node) {
+      getAttributes().sendEvent(PubSubNodeDeletedEvent(node: node, from: from));
       return state..done = true;
     }
     final purge = event.firstTag('purge');
-    if (purge != null) {
-      getAttributes().sendEvent(
-        PubSubNodePurgedEvent(
-          node: purge.attributes['node']! as String,
-          from: from,
-        ),
-      );
+    if (purge?.attributes['node'] case final String node) {
+      getAttributes().sendEvent(PubSubNodePurgedEvent(node: node, from: from));
       return state..done = true;
     }
 
     final items = event.firstTag('items');
     if (items == null) return state..done = true;
-    final node = items.attributes['node']! as String;
+    final node = items.attributes['node'];
+    if (node is! String) return state..done = true;
 
     // XEP-0060 retract notifications (used by XEP-0402 bookmark removal).
     for (final retract in items.findTags('retract')) {
@@ -129,16 +127,10 @@ class PubSubManager extends XmppManagerBase {
     }
 
     for (final item in items.findTags('item')) {
-      if (item.children.isEmpty) continue;
+      final parsed = PubSubItem._parse(node, item);
+      if (parsed == null) continue;
       getAttributes().sendEvent(
-        PubSubNotificationEvent(
-          item: PubSubItem(
-            id: item.attributes['id']! as String,
-            node: node,
-            payload: item.children[0],
-          ),
-          from: from,
-        ),
+        PubSubNotificationEvent(item: parsed, from: from),
       );
     }
 
@@ -424,8 +416,31 @@ class PubSubManager extends XmppManagerBase {
     JID jid,
     String node, {
     int? maxItems,
+  }) => _requestItems(jid, node, maxItems: maxItems);
+
+  Future<Result<PubSubError, PubSubItem>> getItem(
+    JID jid,
+    String node,
+    String id,
+  ) async {
+    final result = await _requestItems(jid, node, id: id);
+    if (result.isType<PubSubError>()) return Result(result.get<PubSubError>());
+    final items = result.get<List<PubSubItem>>();
+    if (items.isEmpty) return Result(NoItemReturnedError());
+    if (items.length != 1 || items.single.id != id) {
+      return Result(MalformedResponseError());
+    }
+    return Result(items.single);
+  }
+
+  // A malformed snapshot must not look like an empty or partially deleted node.
+  Future<Result<PubSubError, List<PubSubItem>>> _requestItems(
+    JID jid,
+    String node, {
+    int? maxItems,
+    String? id,
   }) async {
-    final result = (await getAttributes().sendStanza(
+    final result = await getAttributes().sendStanza(
       StanzaDetails(
         Stanza.iq(
           type: 'get',
@@ -441,58 +456,9 @@ class PubSubManager extends XmppManagerBase {
                     'node': node,
                     if (maxItems != null) 'max_items': maxItems.toString(),
                   },
-                ),
-              ],
-            ),
-          ],
-        ),
-        shouldEncrypt: false,
-      ),
-    ))!;
-
-    if (result.attributes['type'] != 'result') {
-      return Result(getPubSubError(result));
-    }
-
-    final pubsub = result.firstTag('pubsub', xmlns: pubsubXmlns);
-    if (pubsub == null) {
-      return Result(getPubSubError(result));
-    }
-
-    final items = pubsub.firstTag('items')!.children.map((item) {
-      return PubSubItem(
-        id: item.attributes['id']! as String,
-        payload: item.children[0],
-        node: node,
-      );
-    }).toList();
-
-    return Result(items);
-  }
-
-  Future<Result<PubSubError, PubSubItem>> getItem(
-    JID jid,
-    String node,
-    String id,
-  ) async {
-    final result = (await getAttributes().sendStanza(
-      StanzaDetails(
-        Stanza.iq(
-          type: 'get',
-          to: jid.toString(),
-          children: [
-            XMLNode.xmlns(
-              tag: 'pubsub',
-              xmlns: pubsubXmlns,
-              children: [
-                XMLNode(
-                  tag: 'items',
-                  attributes: <String, String>{'node': node},
                   children: [
-                    XMLNode(
-                      tag: 'item',
-                      attributes: <String, String>{'id': id},
-                    ),
+                    if (id != null)
+                      XMLNode(tag: 'item', attributes: {'id': id}),
                   ],
                 ),
               ],
@@ -501,25 +467,25 @@ class PubSubManager extends XmppManagerBase {
         ),
         shouldEncrypt: false,
       ),
-    ))!;
-
+    );
+    if (result == null) return Result(MalformedResponseError());
     if (result.attributes['type'] != 'result') {
       return Result(getPubSubError(result));
     }
-
-    final pubsub = result.firstTag('pubsub', xmlns: pubsubXmlns);
-    if (pubsub == null) return Result(getPubSubError(result));
-
-    final itemElement = pubsub.firstTag('items')?.firstTag('item');
-    if (itemElement == null) return Result(NoItemReturnedError());
-
-    final item = PubSubItem(
-      id: itemElement.attributes['id']! as String,
-      payload: itemElement.children[0],
-      node: node,
-    );
-
-    return Result(item);
+    final items = result
+        .firstTag('pubsub', xmlns: pubsubXmlns)
+        ?.firstTag('items');
+    if (items == null || items.attributes['node'] != node) {
+      return Result(MalformedResponseError());
+    }
+    final parsed = <PubSubItem>[];
+    for (final child in items.children) {
+      if (child.tag != 'item') return Result(MalformedResponseError());
+      final item = PubSubItem._parse(node, child);
+      if (item == null) return Result(MalformedResponseError());
+      parsed.add(item);
+    }
+    return Result(parsed);
   }
 
   Future<Result<PubSubError, bool>> configure(

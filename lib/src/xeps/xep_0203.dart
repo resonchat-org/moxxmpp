@@ -9,6 +9,11 @@ import 'package:moxxmpp/src/managers/priorities.dart';
 import 'package:moxxmpp/src/namespaces.dart';
 import 'package:moxxmpp/src/stanza.dart';
 
+/// Marks a delayed stanza even when its optional sender is absent.
+class DelayedMessage implements StanzaHandlerExtension {
+  const DelayedMessage();
+}
+
 @immutable
 class DelayedDeliveryData implements StanzaHandlerExtension {
   const DelayedDeliveryData(this.from, this.timestamp);
@@ -43,12 +48,12 @@ class DelayedDeliveryManager extends XmppManagerBase {
   ) async {
     final delay = stanza.firstTag('delay', xmlns: delayedDeliveryXmlns)!;
 
-    return state
-      ..extensions.set(
-        DelayedDeliveryData(
-          JID.fromString(delay.attributes['from']! as String),
-          DateTime.parse(delay.attributes['stamp']! as String),
-        ),
-      );
+    state.extensions.set(const DelayedMessage());
+    final from = delay.attributes['from'] as String?;
+    final stamp = DateTime.tryParse(delay.attributes['stamp'] as String? ?? '');
+    if (from != null && from.isNotEmpty && stamp != null) {
+      state.extensions.set(DelayedDeliveryData(JID.fromString(from), stamp));
+    }
+    return state;
   }
 }

@@ -46,6 +46,42 @@ class StubbedDiscoManager extends DiscoManager {
 void main() {
   initLogger();
 
+  test('missing or malformed item responses are not confirmed absence', () async {
+    XMLNode? reply;
+    final holder = TestingManagerHolder(sendStanza: (_) async => reply);
+    final manager = PubSubManager();
+    await holder.register([manager]);
+    final jid = TestingManagerHolder.jid.toBare();
+    for (final body in [
+      null,
+      '',
+      '<items node="n"><item id="current"/></items>',
+      '<items node="other"/>',
+    ]) {
+      reply = body == null
+          ? null
+          : XMLNode.fromString(
+              '<iq type="result"><pubsub xmlns="$pubsubXmlns">$body</pubsub></iq>',
+            );
+      final many = await manager.getItems(jid, 'n');
+      final one = await manager.getItem(jid, 'n', 'current');
+      expect(many.isType<MalformedResponseError>(), isTrue);
+      expect(one.isType<MalformedResponseError>(), isTrue);
+    }
+    reply = XMLNode.fromString(
+      '<iq type="result"><pubsub xmlns="$pubsubXmlns"><items node="n"/></pubsub></iq>',
+    );
+    expect((await manager.getItems(jid, 'n')).get<List<PubSubItem>>(), isEmpty);
+    expect(
+      (await manager.getItem(
+        jid,
+        'n',
+        'current',
+      )).isType<NoItemReturnedError>(),
+      isTrue,
+    );
+  });
+
   test(
     'Test pre-processing with pubsub#max_items when the server does not support it (1/2)',
     () async {

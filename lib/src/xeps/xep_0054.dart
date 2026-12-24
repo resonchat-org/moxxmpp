@@ -137,7 +137,7 @@ class VCardManager extends XmppManagerBase {
     String type,
     List<int> imageBytes,
   ) async {
-    final existing = await _requestVCardNode(address);
+    final existing = await requestVCardNode(address);
     final children = <XMLNode>[];
     if (existing != null) {
       for (final child in existing.children) {
@@ -178,7 +178,8 @@ class VCardManager extends XmppManagerBase {
     return const Result(true);
   }
 
-  Future<XMLNode?> _requestVCardNode(JID jid) async {
+  /// Fetches the full vCard-temp payload for a bare address.
+  Future<XMLNode?> requestVCardNode(JID jid) async {
     final result = await getAttributes().sendStanza(
       StanzaDetails(
         Stanza.iq(

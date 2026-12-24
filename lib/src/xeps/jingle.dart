@@ -17,6 +17,8 @@ const omemoDtlsNs =
 const jingleNs = 'urn:xmpp:jingle:1';
 const jmiNs = 'urn:xmpp:jingle-message:0';
 const rtpNs = 'urn:xmpp:jingle:apps:rtp:1';
+const rtpAudioNs = 'urn:xmpp:jingle:apps:rtp:audio';
+const rtpInfoNs = 'urn:xmpp:jingle:apps:rtp:info:1';
 const iceNs = 'urn:xmpp:jingle:transports:ice-udp:1';
 const dtlsNs = 'urn:xmpp:jingle:apps:dtls:0';
 const _ext = 'urn:xmpp:extdisco:2';
@@ -24,6 +26,37 @@ const _group = 'urn:xmpp:jingle:apps:grouping:0';
 const _feedback = 'urn:xmpp:jingle:apps:rtp:rtcp-fb:0';
 const _headers = 'urn:xmpp:jingle:apps:rtp:rtp-hdrext:0';
 const _ssma = 'urn:xmpp:jingle:apps:rtp:ssma:0';
+
+/// XEP-0167 ringing indication for a session-info action.
+XMLNode jingleRinging() => XMLNode.xmlns(tag: 'ringing', xmlns: rtpInfoNs);
+
+/// XEP-0176 transport update carrying only ICE credentials and candidates.
+XMLNode jingleTransportInfo(
+  XMLNode content, {
+  List<XMLNode> candidates = const [],
+}) {
+  final transport = content.firstTag('transport');
+  if (transport == null) {
+    throw const FormatException('Missing Jingle transport');
+  }
+  return XMLNode(
+    tag: 'content',
+    attributes: content.attributes,
+    children: [
+      XMLNode(
+        tag: 'transport',
+        attributes: transport.attributes,
+        children: candidates,
+      ),
+    ],
+  );
+}
+
+/// XEP-0166 session-terminate reason.
+XMLNode jingleReason(String condition) => XMLNode(
+  tag: 'reason',
+  children: [XMLNode(tag: condition)],
+);
 
 enum IceDiscoveryFailure { authentication, unavailable, unsupported }
 
@@ -47,7 +80,7 @@ class JingleManager extends XmppManagerBase {
     jingleNs,
     jmiNs,
     rtpNs,
-    'urn:xmpp:jingle:apps:rtp:audio',
+    rtpAudioNs,
     iceNs,
     dtlsNs,
     omemoDtlsNs,

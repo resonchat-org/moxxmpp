@@ -1,3 +1,5 @@
+import 'package:synchronized/synchronized.dart';
+
 import 'package:moxxmpp/src/events.dart';
 import 'package:moxxmpp/src/jid.dart';
 import 'package:moxxmpp/src/managers/base.dart';
@@ -91,10 +93,21 @@ class ConferenceBookmark {
     );
   }
 
+  // The item id identifies a room, never an occupant.
+  static String? _roomJid(String? raw) {
+    if (raw == null || !RegExp(r'^[^@/\s]+@[^@/\s]+$').hasMatch(raw)) {
+      return null;
+    }
+    final jid = JID.fromString(raw);
+    return jid.domain.isEmpty ? null : jid.toString();
+  }
+
   static ConferenceBookmark? fromNativeItem(String id, XMLNode payload) {
-    if (payload.tag != 'conference') return null;
-    final jid = JID.fromString(id).toBare().toString();
-    if (jid.contains('/')) return null;
+    if (payload.tag != 'conference' || payload.xmlns != bookmarks2Xmlns) {
+      return null;
+    }
+    final jid = _roomJid(id);
+    if (jid == null) return null;
     return ConferenceBookmark(
       jid: jid,
       name: _attr(payload, 'name'),
@@ -107,9 +120,8 @@ class ConferenceBookmark {
 
   static ConferenceBookmark? fromLegacyConference(XMLNode conference) {
     if (conference.tag != 'conference') return null;
-    final raw = conference.attributes['jid'] as String?;
-    if (raw == null || raw.isEmpty) return null;
-    final jid = JID.fromString(raw).toBare().toString();
+    final jid = _roomJid(conference.attributes['jid'] as String?);
+    if (jid == null) return null;
     return ConferenceBookmark(
       jid: jid,
       name: _attr(conference, 'name'),
@@ -167,6 +179,9 @@ class BookmarksManager extends XmppManagerBase {
   List<ConferenceBookmark> get bookmarks =>
       List<ConferenceBookmark>.unmodifiable(_bookmarks.values);
 
+  ConferenceBookmark? bookmarkFor(String roomJid) =>
+      _bookmarks[JID.fromString(roomJid).toBare().toString().toLowerCase()];
+
   BookmarksTransport? get transport => _transport;
 
   PubSubManager get _pubsub =>
@@ -198,23 +213,49 @@ class BookmarksManager extends XmppManagerBase {
       return;
     }
 
+    // XEP-0163 notifications for personal bookmarks come from our bare JID.
+    final source = switch (event) {
+      PubSubNotificationEvent(:final from, :final item) => (from, item.node),
+      PubSubRetractEvent(:final from, :final node) ||
+      PubSubNodeDeletedEvent(:final from, :final node) ||
+      PubSubNodePurgedEvent(:final from, :final node) => (from, node),
+      _ => null,
+    };
+    if (source == null) return;
+    final (from, node) = source;
+    final transport = switch (node) {
+      bookmarks2Xmlns => BookmarksTransport.native,
+      bookmarksXmlns => BookmarksTransport.legacy,
+      _ => null,
+    };
+    if (transport == null || from != _ownBare.toString()) return;
+    if (_transport != null && _transport != transport) return;
+
     if (event is PubSubNotificationEvent) {
-      await _onNotification(event);
-      return;
-    }
-    if (event is PubSubRetractEvent) {
-      await _onRetract(event);
-      return;
-    }
-    if (event is PubSubNodeDeletedEvent || event is PubSubNodePurgedEvent) {
-      final node = event is PubSubNodeDeletedEvent
-          ? event.node
-          : (event as PubSubNodePurgedEvent).node;
-      if (node == bookmarks2Xmlns || node == bookmarksXmlns) {
-        _bookmarks.clear();
-        _emit();
+      final item = event.item;
+      if (transport == BookmarksTransport.native) {
+        final bookmark = ConferenceBookmark.fromNativeItem(
+          item.id,
+          item.payload,
+        );
+        if (bookmark == null) return;
+        _bookmarks[bookmark.jid.toLowerCase()] = bookmark;
+      } else {
+        if (item.id != 'current') return;
+        final entries = _legacyEntries(item.payload);
+        if (entries == null) return;
+        seedCache(entries);
       }
+      _transport = transport;
+    } else if (event is PubSubRetractEvent &&
+        transport == BookmarksTransport.native) {
+      if (_bookmarks.remove(event.id.toLowerCase()) == null) return;
+    } else {
+      if (event is PubSubRetractEvent && event.id != 'current') return;
+      if (_bookmarks.isEmpty) return;
+      _bookmarks.clear();
     }
+    _emit();
   }
 
   Future<void> _ensureFeatures() async {
@@ -242,25 +283,21 @@ class BookmarksManager extends XmppManagerBase {
   }
 
   /// Fetches bookmarks from PEP and replaces the local cache.
-  Future<Result<PubSubError, List<ConferenceBookmark>>> fetch() async {
+  /// Callers applying the result directly may opt out of the update event.
+  Future<Result<PubSubError, List<ConferenceBookmark>>> fetch({
+    bool notify = true,
+  }) async {
     await _ensureFeatures();
-    if (_native) {
-      final result = await _fetchNative();
-      if (result.isType<PubSubError>()) {
-        return Result(result.get<PubSubError>());
-      }
-      _replaceAll(result.get<List<ConferenceBookmark>>());
-      return Result(bookmarks);
+    if (!_native && !_legacy) return const Result(<ConferenceBookmark>[]);
+    final result = await (_native ? _fetchNative() : _fetchLegacy());
+    if (result.isType<PubSubError>()) {
+      if (!pubSubErrorMeansAbsent(result.get<PubSubError>())) return result;
+      _bookmarks.clear();
+    } else {
+      seedCache(result.get<List<ConferenceBookmark>>());
     }
-    if (_legacy) {
-      final result = await _fetchLegacy();
-      if (result.isType<PubSubError>()) {
-        return Result(result.get<PubSubError>());
-      }
-      _replaceAll(result.get<List<ConferenceBookmark>>());
-      return Result(bookmarks);
-    }
-    return const Result(<ConferenceBookmark>[]);
+    if (notify) _emit();
+    return Result(bookmarks);
   }
 
   /// Publishes or updates one conference bookmark.
@@ -293,14 +330,7 @@ class BookmarksManager extends XmppManagerBase {
       return const Result(true);
     }
 
-    if (_legacy) {
-      _bookmarks[bare.toLowerCase()] = normalised;
-      final ok = await _publishLegacyAll();
-      if (ok.isType<PubSubError>()) return Result(ok.get<PubSubError>());
-      _emit();
-      return const Result(true);
-    }
-
+    if (_legacy) return _writeLegacy(bare.toLowerCase(), normalised);
     return Result(UnknownPubSubError());
   }
 
@@ -315,13 +345,7 @@ class BookmarksManager extends XmppManagerBase {
       _emit();
       return const Result(true);
     }
-    if (_legacy) {
-      _bookmarks.remove(bare.toLowerCase());
-      final ok = await _publishLegacyAll();
-      if (ok.isType<PubSubError>()) return Result(ok.get<PubSubError>());
-      _emit();
-      return const Result(true);
-    }
+    if (_legacy) return _writeLegacy(bare.toLowerCase(), null);
     return Result(UnknownPubSubError());
   }
 
@@ -331,36 +355,53 @@ class BookmarksManager extends XmppManagerBase {
     final list = <ConferenceBookmark>[];
     for (final item in result.get<List<PubSubItem>>()) {
       final b = ConferenceBookmark.fromNativeItem(item.id, item.payload);
-      if (b != null) list.add(b);
+      if (b == null) return Result(MalformedResponseError());
+      list.add(b);
     }
     return Result(list);
   }
 
   Future<Result<PubSubError, List<ConferenceBookmark>>> _fetchLegacy() async {
     final result = await _pubsub.getItem(_ownBare, bookmarksXmlns, 'current');
-    if (result.isType<PubSubError>()) {
-      // Empty node is common on first use.
-      return const Result(<ConferenceBookmark>[]);
-    }
-    final payload = result.get<PubSubItem>().payload;
-    if (payload.tag != 'storage') {
-      return const Result(<ConferenceBookmark>[]);
-    }
-    final list = <ConferenceBookmark>[];
-    for (final conf in payload.findTags('conference')) {
-      final b = ConferenceBookmark.fromLegacyConference(conf);
-      if (b != null) list.add(b);
-    }
-    return Result(list);
+    if (result.isType<PubSubError>()) return Result(result.get<PubSubError>());
+    final entries = _legacyEntries(result.get<PubSubItem>().payload);
+    if (entries == null) return Result(MalformedResponseError());
+    return Result(entries);
   }
 
-  Future<Result<PubSubError, bool>> _publishLegacyAll() {
+  List<ConferenceBookmark>? _legacyEntries(XMLNode storage) {
+    if (storage.tag != 'storage' || storage.xmlns != bookmarksXmlns) {
+      return null;
+    }
+    final entries = <ConferenceBookmark>[];
+    for (final conf in storage.findTags('conference')) {
+      final entry = ConferenceBookmark.fromLegacyConference(conf);
+      if (entry == null) return null;
+      entries.add(entry);
+    }
+    return entries;
+  }
+
+  // Legacy PEP replaces the entire list. Serialize writes and keep the last
+  // confirmed cache intact when the server rejects a change.
+  final _legacyWrites = Lock();
+
+  Future<Result<PubSubError, bool>> _writeLegacy(
+    String key,
+    ConferenceBookmark? next,
+  ) => _legacyWrites.synchronized(() async {
+    final pending = Map.of(_bookmarks);
+    if (next == null) {
+      pending.remove(key);
+    } else {
+      pending[key] = next;
+    }
     final storage = XMLNode.xmlns(
       tag: 'storage',
       xmlns: bookmarksXmlns,
-      children: [for (final b in _bookmarks.values) b.toLegacyXml()],
+      children: [for (final b in pending.values) b.toLegacyXml()],
     );
-    return _pubsub.publish(
+    final result = await _pubsub.publish(
       _ownBare,
       bookmarksXmlns,
       storage,
@@ -370,48 +411,12 @@ class BookmarksManager extends XmppManagerBase {
         maxItems: 'max',
       ),
     );
-  }
-
-  Future<void> _onNotification(PubSubNotificationEvent event) async {
-    if (event.item.node == bookmarks2Xmlns) {
-      final b = ConferenceBookmark.fromNativeItem(
-        event.item.id,
-        event.item.payload,
-      );
-      if (b == null) return;
-      _transport ??= BookmarksTransport.native;
-      _bookmarks[b.jid.toLowerCase()] = b;
-      _emit();
-      return;
-    }
-    if (event.item.node == bookmarksXmlns) {
-      final payload = event.item.payload;
-      if (payload.tag != 'storage') return;
-      _transport ??= BookmarksTransport.legacy;
-      final next = <String, ConferenceBookmark>{};
-      for (final conf in payload.findTags('conference')) {
-        final b = ConferenceBookmark.fromLegacyConference(conf);
-        if (b != null) next[b.jid.toLowerCase()] = b;
-      }
-      _bookmarks
-        ..clear()
-        ..addAll(next);
+    if (result.isType<bool>() && result.get<bool>()) {
+      seedCache(pending.values);
       _emit();
     }
-  }
-
-  Future<void> _onRetract(PubSubRetractEvent event) async {
-    if (event.node != bookmarks2Xmlns) return;
-    final key = JID.fromString(event.id).toBare().toString().toLowerCase();
-    if (_bookmarks.remove(key) != null) _emit();
-  }
-
-  void _replaceAll(List<ConferenceBookmark> list) {
-    _bookmarks
-      ..clear()
-      ..addAll({for (final b in list) b.jid.toLowerCase(): b});
-    _emit();
-  }
+    return result;
+  });
 
   void _emit() {
     getAttributes().sendEvent(BookmarksUpdatedEvent(bookmarks));

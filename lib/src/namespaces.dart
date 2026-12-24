@@ -48,6 +48,9 @@ const directMucInvitationXmlns = 'jabber:x:conference';
 const bookmarksXmlns = 'storage:bookmarks';
 const bookmarksConversionXmlns = 'urn:xmpp:bookmarks-conversion:0';
 
+// XEP-0049
+const privateStorageXmlns = 'jabber:iq:private';
+
 // XEP-0054
 const vCardTempXmlns = 'vcard-temp';
 const vCardTempUpdate = 'vcard-temp:x:update';
@@ -85,6 +88,9 @@ const mediaElementXmlns = 'urn:xmpp:media-element';
 const userAvatarDataXmlns = 'urn:xmpp:avatar:data';
 const userAvatarMetadataXmlns = 'urn:xmpp:avatar:metadata';
 
+// XEP-0145
+const rosterNotesXmlns = 'storage:rosternotes';
+
 // XEP-0172 User Nickname
 const nickXmlns = 'http://jabber.org/protocol/nick';
 
@@ -106,6 +112,12 @@ const blockingXmlns = 'urn:xmpp:blocking';
 // XEP-0198
 const smXmlns = 'urn:xmpp:sm:3';
 
+// XEP-0199
+const pingXmlns = 'urn:xmpp:ping';
+
+// XEP-0202
+const entityTimeNamespace = 'urn:xmpp:time';
+
 // XEP-0203
 const delayedDeliveryXmlns = 'urn:xmpp:delay';
 
@@ -117,6 +129,10 @@ const jingleContentThumbnailXmlns = 'urn:xmpp:thumbs:1';
 
 // XEP-0280
 const carbonsXmlns = 'urn:xmpp:carbons:2';
+
+// XEP-0292
+const vCard4Node = 'urn:xmpp:vcard4';
+const vCard4Xmlns = 'urn:ietf:params:xml:ns:vcard-4.0';
 
 // XEP-0297
 const forwardedXmlns = 'urn:xmpp:forward:0';
