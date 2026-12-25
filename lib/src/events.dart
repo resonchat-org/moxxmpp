@@ -196,6 +196,19 @@ class PubSubNotificationEvent extends XmppEvent {
   final String from;
 }
 
+/// An item announced without a payload (XEP-0060 / XEP-0472): a receiver has
+/// to fetch the announced item id to obtain its payload.
+class PubSubAnnouncementEvent extends XmppEvent {
+  PubSubAnnouncementEvent({
+    required this.node,
+    required this.id,
+    required this.from,
+  });
+  final String node;
+  final String id;
+  final String from;
+}
+
 /// Triggered when a PubSub item is retracted (XEP-0060).
 class PubSubRetractEvent extends XmppEvent {
   PubSubRetractEvent({

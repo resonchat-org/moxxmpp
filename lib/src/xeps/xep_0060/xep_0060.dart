@@ -60,15 +60,26 @@ class PubSubItem {
     required this.id,
     required this.node,
     required this.payload,
+    this.publisher,
   });
   final String id;
   final String node;
   final XMLNode payload;
 
+  /// The service-stamped item publisher (`pubsub#itempublisher`), when the
+  /// node configuration enables it.
+  final String? publisher;
+
   static PubSubItem? _parse(String node, XMLNode item) {
     final id = item.attributes['id'];
     if (id is! String || id.isEmpty || item.children.isEmpty) return null;
-    return PubSubItem(id: id, node: node, payload: item.children.first);
+    final publisher = item.attributes['publisher'];
+    return PubSubItem(
+      id: id,
+      node: node,
+      payload: item.children.first,
+      publisher: publisher is String && publisher.isNotEmpty ? publisher : null,
+    );
   }
 
   @override
@@ -128,7 +139,15 @@ class PubSubManager extends XmppManagerBase {
 
     for (final item in items.findTags('item')) {
       final parsed = PubSubItem._parse(node, item);
-      if (parsed == null) continue;
+      if (parsed == null) {
+        final id = item.attributes['id'];
+        if (id is String && id.isNotEmpty && item.children.isEmpty) {
+          getAttributes().sendEvent(
+            PubSubAnnouncementEvent(node: node, id: id, from: from),
+          );
+        }
+        continue;
+      }
       getAttributes().sendEvent(
         PubSubNotificationEvent(item: parsed, from: from),
       );
@@ -609,6 +628,79 @@ class PubSubManager extends XmppManagerBase {
     );
   }
 
+  /// Creates [node] on [jid] with the submitted configuration form [config]
+  /// (an `x` data form of type submit). A `conflict` answer means the node
+  /// already exists and is treated as success, matching XEP-0060 create usage.
+  Future<Result<PubSubError, bool>> createNode(
+    JID jid,
+    String node,
+    XMLNode config,
+  ) async {
+    final result = await getAttributes().sendStanza(
+      StanzaDetails(
+        Stanza.iq(
+          type: 'set',
+          to: jid.toString(),
+          children: [
+            XMLNode.xmlns(
+              tag: 'pubsub',
+              xmlns: pubsubXmlns,
+              children: [
+                XMLNode(tag: 'create', attributes: {'node': node}),
+                XMLNode(tag: 'configure', children: [config]),
+              ],
+            ),
+          ],
+        ),
+        shouldEncrypt: false,
+      ),
+    );
+    if (result == null) return Result(MalformedResponseError());
+    if (result.attributes['type'] == 'result') return const Result(true);
+    final error = result.firstTag('error');
+    if (error?.firstTag('conflict') != null) return const Result(true);
+    return Result(getPubSubError(result));
+  }
+
+  /// Fetches the owner configuration form for [node] on [jid].
+  Future<Result<PubSubError, DataForm>> getNodeConfig(
+    JID jid,
+    String node,
+  ) async {
+    final form = await getAttributes().sendStanza(
+      StanzaDetails(
+        Stanza.iq(
+          type: 'get',
+          to: jid.toString(),
+          children: [
+            XMLNode.xmlns(
+              tag: 'pubsub',
+              xmlns: pubsubOwnerXmlns,
+              children: [
+                XMLNode(tag: 'configure', attributes: {'node': node}),
+              ],
+            ),
+          ],
+        ),
+        shouldEncrypt: false,
+      ),
+    );
+    if (form == null) return Result(MalformedResponseError());
+    if (form.attributes['type'] != 'result') {
+      return Result(getPubSubError(form));
+    }
+    final x = form
+        .firstTag('pubsub', xmlns: pubsubOwnerXmlns)
+        ?.firstTag('configure')
+        ?.firstTag('x', xmlns: dataFormsXmlns);
+    if (x == null) return Result(MalformedResponseError());
+    try {
+      return Result(parseDataForm(x));
+    } catch (_) {
+      return Result(MalformedResponseError());
+    }
+  }
+
   Future<Result<PubSubError, bool>> delete(JID host, String node) async {
     final request = (await getAttributes().sendStanza(
       StanzaDetails(
@@ -643,8 +735,9 @@ class PubSubManager extends XmppManagerBase {
   Future<Result<PubSubError, bool>> retract(
     JID host,
     String node,
-    String itemId,
-  ) async {
+    String itemId, {
+    bool notify = false,
+  }) async {
     final request = (await getAttributes().sendStanza(
       StanzaDetails(
         Stanza.iq(
@@ -657,7 +750,10 @@ class PubSubManager extends XmppManagerBase {
               children: [
                 XMLNode(
                   tag: 'retract',
-                  attributes: <String, String>{'node': node},
+                  attributes: <String, String>{
+                    'node': node,
+                    if (notify) 'notify': 'true',
+                  },
                   children: [
                     XMLNode(
                       tag: 'item',

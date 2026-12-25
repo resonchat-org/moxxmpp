@@ -79,6 +79,7 @@ export 'package:moxxmpp/src/xeps/xep_0202.dart';
 export 'package:moxxmpp/src/xeps/xep_0203.dart';
 export 'package:moxxmpp/src/xeps/xep_0249.dart';
 export 'package:moxxmpp/src/xeps/xep_0264.dart';
+export 'package:moxxmpp/src/xeps/xep_0277.dart';
 export 'package:moxxmpp/src/xeps/xep_0280.dart';
 export 'package:moxxmpp/src/xeps/xep_0292.dart';
 export 'package:moxxmpp/src/xeps/xep_0297.dart';
