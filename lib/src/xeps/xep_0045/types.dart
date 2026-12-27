@@ -83,9 +83,11 @@ class RoomInformation {
       RoomInformation(
         jid: discoInfo.jid!,
         features: discoInfo.features,
-        name: discoInfo.identities
-            .firstWhere((i) => i.category == 'conference')
-            .name!,
+        name:
+            discoInfo.identities
+                .firstWhere((i) => i.category == 'conference')
+                .name ??
+            '',
         roomInfo: discoInfo.extendedInfo.firstWhereOrNull((form) {
           final field = form.getFieldByVar(formVarFormType);
           return field?.type == 'hidden' &&
@@ -104,6 +106,10 @@ class RoomInformation {
 
   /// The data form containing room information.
   final DataForm? roomInfo;
+
+  /// The configured room description, independent of its live subject.
+  String? get description =>
+      roomInfo?.getFieldByVar('muc#roominfo_description')?.values.firstOrNull;
 }
 
 /// The used message-id and an optional origin-id.

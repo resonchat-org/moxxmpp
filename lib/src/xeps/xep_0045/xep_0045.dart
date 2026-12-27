@@ -139,9 +139,11 @@ class MUCManager extends XmppManagerBase {
   Future<Result<RoomInformation, MUCError>> queryRoomInformation(
     JID roomJID,
   ) async {
+    // Room features can change as soon as we join or submit the owner form.
+    // Do not cache the pre-join policy for the lifetime of the connection.
     final result = await getAttributes()
         .getManagerById<DiscoManager>(discoManager)!
-        .discoInfoQuery(roomJID);
+        .discoInfoQuery(roomJID, shouldCache: false);
     if (result.isType<StanzaError>()) {
       return Result(InvalidStanzaFormat());
     }

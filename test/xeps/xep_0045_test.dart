@@ -3,10 +3,74 @@ import 'package:test/test.dart';
 
 import 'package:moxxmpp/moxxmpp.dart';
 import '../helpers/logging.dart';
+import '../helpers/manager.dart';
 import '../helpers/xmpp.dart';
 
 void main() {
   initLogger();
+
+  test(
+    'only a successful admin query can report an empty affiliation list',
+    () {
+      final query = XMLNode.xmlns(tag: 'query', xmlns: mucAdminXmlns);
+      expect(
+        mucAffiliationResult(Stanza.iq(type: 'result', children: [query])),
+        isEmpty,
+      );
+      expect(
+        mucAffiliationResult(Stanza.iq(type: 'error', children: [query])),
+        isNull,
+      );
+      expect(mucAffiliationResult(Stanza.iq(type: 'result')), isNull);
+      expect(mucAffiliationResult(null), isNull);
+    },
+  );
+
+  test(
+    'room discovery sees the policy after join even without a display name',
+    () async {
+      final room = JID.fromString('private@conference.example.org');
+      var joined = false;
+      final holder = TestingManagerHolder(
+        sendStanza: (_) async => Stanza.iq(
+          type: 'result',
+          children: [
+            XMLNode.xmlns(
+              tag: 'query',
+              xmlns: discoInfoXmlns,
+              children: [
+                XMLNode(
+                  tag: 'identity',
+                  attributes: {
+                    'category': 'conference',
+                    'type': 'text',
+                    if (!joined) 'name': 'Room',
+                  },
+                ),
+                if (joined)
+                  XMLNode(
+                    tag: 'feature',
+                    attributes: {'var': 'muc_nonanonymous'},
+                  ),
+              ],
+            ),
+          ],
+        ),
+      );
+      final muc = MUCManager();
+      final disco = DiscoManager([]);
+      await holder.register([disco, muc]);
+      final before = await disco.discoInfoQuery(room);
+      expect(before.get<DiscoInfo>().features, isEmpty);
+      joined = true;
+      final after = await muc.queryRoomInformation(room);
+      expect(
+        after.get<RoomInformation>().features,
+        contains('muc_nonanonymous'),
+      );
+      expect(after.get<RoomInformation>().name, isEmpty);
+    },
+  );
 
   test('Test connecting to MUCs after a reconnection without stream resumption', () async {
     final fakeSocket = StubTCPSocket([

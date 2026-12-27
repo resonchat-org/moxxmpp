@@ -245,11 +245,10 @@ class DiscoManager extends XmppManagerBase {
   Future<void> _exitDiscoInfoCriticalSection(
     DiscoCacheKey key,
     Result<StanzaError, DiscoInfo> result,
-    bool shouldCache,
   ) async {
     await _cacheLock.synchronized(() async {
       // Add to cache if it is a result
-      if (result.isType<DiscoInfo>() && shouldCache) {
+      if (result.isType<DiscoInfo>()) {
         _discoInfoCache[key] = result.get<DiscoInfo>();
       }
     });
@@ -263,14 +262,15 @@ class DiscoManager extends XmppManagerBase {
   /// [shouldEncrypt] indicates to possible end-to-end encryption implementations whether
   /// the request should be encrypted (true) or not (false).
   ///
-  /// [shouldCache] indicates whether the successful result of the disco#info query
-  /// should be cached (true) or not(false).
+  /// Set [shouldCache] to false for a fresh query that neither reads nor
+  /// populates the cache, including requests started before a policy change.
   Future<Result<StanzaError, DiscoInfo>> discoInfoQuery(
     JID entity, {
     String? node,
     bool shouldEncrypt = false,
     bool shouldCache = true,
   }) async {
+    if (!shouldCache) return _requestDiscoInfo(entity, node, shouldEncrypt);
     DiscoInfo? info;
     final cacheKey = DiscoCacheKey(entity, node);
     final ecm = getAttributes().getManagerById<EntityCapabilitiesManager>(
@@ -306,34 +306,34 @@ class DiscoManager extends XmppManagerBase {
       }
     }
 
-    final stanza = (await getAttributes().sendStanza(
+    final result = await _requestDiscoInfo(entity, node, shouldEncrypt);
+    await _exitDiscoInfoCriticalSection(cacheKey, result);
+    return result;
+  }
+
+  Future<Result<StanzaError, DiscoInfo>> _requestDiscoInfo(
+    JID entity,
+    String? node,
+    bool shouldEncrypt,
+  ) async {
+    final stanza = await getAttributes().sendStanza(
       StanzaDetails(
         buildDiscoInfoQueryStanza(entity, node),
         shouldEncrypt: shouldEncrypt,
       ),
-    ))!;
+    );
 
     // Error handling
-    if (stanza.attributes['type'] == 'error') {
-      final result = Result<StanzaError, DiscoInfo>(
-        StanzaError.fromXMLNode(stanza),
-      );
-      await _exitDiscoInfoCriticalSection(cacheKey, result, shouldCache);
-      return result;
+    if (stanza?.attributes['type'] == 'error') {
+      return Result<StanzaError, DiscoInfo>(StanzaError.fromXMLNode(stanza!));
     }
 
-    final query = stanza.firstTag('query');
+    final query = stanza?.firstTag('query');
     if (query == null) {
-      final result = Result<DiscoError, DiscoInfo>(InvalidResponseDiscoError());
-      await _exitDiscoInfoCriticalSection(cacheKey, result, shouldCache);
-      return result;
+      return Result<DiscoError, DiscoInfo>(InvalidResponseDiscoError());
     }
 
-    final result = Result<DiscoError, DiscoInfo>(
-      DiscoInfo.fromQuery(query, entity),
-    );
-    await _exitDiscoInfoCriticalSection(cacheKey, result, shouldCache);
-    return result;
+    return Result<DiscoError, DiscoInfo>(DiscoInfo.fromQuery(query, entity));
   }
 
   /// Sends a disco items query to the (full) jid [entity], optionally with node=[node].

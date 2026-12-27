@@ -85,10 +85,19 @@ XMLNode mucAdminGetAffiliationQuery(String affiliation) => XMLNode.xmlns(
   ],
 );
 
+Iterable<XMLNode>? _adminItems(XMLNode stanza) =>
+    stanza.firstTag('query', xmlns: mucAdminXmlns)?.findTags('item');
+
 /// Returns the items of a MUC admin query.
 Iterable<XMLNode> mucAdminItems(XMLNode result) =>
-    result.firstTag('query', xmlns: mucAdminXmlns)?.findTags('item') ??
-    const [];
+    _adminItems(result) ?? const [];
+
+/// A valid affiliation list can be empty. A missing query or failed IQ is
+/// not an empty list and must be distinguishable from one by the caller.
+Iterable<XMLNode>? mucAffiliationResult(XMLNode? result) =>
+    result != null && result.attributes['type'] == 'result'
+    ? _adminItems(result)
+    : null;
 
 /// Wraps a MUC owner or admin query in a plain IQ addressed to the room.
 StanzaDetails mucRequest(
