@@ -69,6 +69,42 @@ void main() {
     expect(manager.bookmarks, isEmpty);
   });
 
+  test(
+    'native retraction notifies peers and accepts only confirmed absence',
+    () async {
+      XMLNode? reply;
+      final holder = TestingManagerHolder(
+        sendStanza: (details) async {
+          final retract = details.stanza
+              .firstTag('pubsub')!
+              .firstTag('retract')!;
+          expect(retract.attributes['notify'], 'true');
+          expect(retract.firstTag('item')!.attributes['id'], saved.jid);
+          return reply;
+        },
+      );
+      final manager = BookmarksManager()..seedCache([saved]);
+      await holder.register([
+        _BookmarkDisco(native: true),
+        PubSubManager(),
+        manager,
+      ]);
+      expect((await manager.retract(saved.jid)).isType<PubSubError>(), isTrue);
+      reply = XMLNode.fromString(
+        '<iq type="error"><error><forbidden/></error></iq>',
+      );
+      expect((await manager.retract(saved.jid)).isType<PubSubError>(), isTrue);
+      expect(manager.bookmarks, [saved]);
+      expect(holder.sentEvents, isEmpty);
+      reply = XMLNode.fromString(
+        '<iq type="error"><error><item-not-found/></error></iq>',
+      );
+      expect((await manager.retract(saved.jid)).get<bool>(), isTrue);
+      expect(manager.bookmarks, isEmpty);
+      expect(holder.sentEvents, hasLength(1));
+    },
+  );
+
   test('native snapshot is atomic and confirmed node absence clears it', () async {
     var reply = XMLNode.fromString('''
       <iq type="result"><pubsub xmlns="$pubsubXmlns"><items node="$bookmarks2Xmlns">

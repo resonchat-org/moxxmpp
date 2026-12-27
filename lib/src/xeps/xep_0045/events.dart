@@ -3,6 +3,18 @@ import 'package:moxxmpp/src/jid.dart';
 import 'package:moxxmpp/src/xeps/xep_0045/invitation.dart';
 import 'package:moxxmpp/src/xeps/xep_0045/types.dart';
 
+/// The service ended our occupancy, including a kick or room destruction.
+class MucRoomLeftEvent extends XmppEvent {
+  MucRoomLeftEvent(this.roomJid);
+  final JID roomJid;
+}
+
+/// The cached owner/admin/member lists need to be fetched again.
+class MucAffiliationsChangedEvent extends XmppEvent {
+  MucAffiliationsChangedEvent(this.roomJid);
+  final JID roomJid;
+}
+
 /// Triggered when the MUC changes our nickname.
 class OwnDataChangedEvent extends XmppEvent {
   OwnDataChangedEvent(this.roomJid, this.nick, this.affiliation, this.role);

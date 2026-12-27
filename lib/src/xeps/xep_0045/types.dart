@@ -175,6 +175,9 @@ class RoomState {
   /// Flag whether we're joined and can process messages
   bool joined;
 
+  /// Whether the service returned status 201 for this join.
+  bool created = false;
+
   /// Our own affiliation inside the MUC.
   Affiliation? affiliation;
 

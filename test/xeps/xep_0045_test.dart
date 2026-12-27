@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:logging/logging.dart';
 import 'package:test/test.dart';
 
@@ -8,6 +10,155 @@ import '../helpers/xmpp.dart';
 
 void main() {
   initLogger();
+
+  test(
+    'membership revocation, self rename and kick invalidate distinct state',
+    () async {
+      final sent = Completer<void>();
+      final holder = TestingManagerHolder(
+        sendStanza: (_) async {
+          sent.complete();
+          return null;
+        },
+      );
+      final manager = MUCManager();
+      await holder.register([manager]);
+      final jid = JID.fromString('room@conference.test');
+      final joining = manager.joinRoom(jid, 'me', resume: true);
+      await sent.future;
+      final handler = manager.getIncomingStanzaHandlers().singleWhere(
+        (h) => h.tagXmlns == mucUserXmlns && h.stanzaTag == 'presence',
+      );
+      Future<void> presence(
+        String nick,
+        List<String> codes, {
+        bool offline = false,
+        String? rename,
+      }) async {
+        final stanza = Stanza.presence(
+          from: '$jid/$nick',
+          type: offline ? 'unavailable' : null,
+          children: [
+            XMLNode.xmlns(
+              tag: 'x',
+              xmlns: mucUserXmlns,
+              children: [
+                XMLNode(
+                  tag: 'item',
+                  attributes: {
+                    'role': offline ? 'none' : 'participant',
+                    'affiliation': codes.contains('321') ? 'none' : 'member',
+                    if (rename != null) 'nick': rename,
+                  },
+                ),
+                for (final code in codes)
+                  XMLNode(tag: 'status', attributes: {'code': code}),
+              ],
+            ),
+          ],
+        );
+        await handler.callback(
+          stanza,
+          StanzaHandlerData(false, false, stanza, TypedMap()),
+        );
+      }
+
+      await presence('other', []);
+      await presence('me', ['110']);
+      expect((await joining).get<bool>(), isTrue);
+      await presence('other', ['321'], offline: true);
+      expect(
+        holder.sentEvents.whereType<MucAffiliationsChangedEvent>(),
+        hasLength(1),
+      );
+      await presence('me', ['110', '303'], offline: true, rename: 'new');
+      await presence('new', ['110']);
+      final room = await manager.getRoomState(jid);
+      expect(room!.members.keys, ['new']);
+      expect(room.nick, 'new');
+      expect(
+        holder.sentEvents.whereType<OwnDataChangedEvent>().single.nick,
+        'new',
+      );
+      expect(holder.sentEvents.whereType<MucRoomLeftEvent>(), isEmpty);
+      await presence('new', ['110', '307'], offline: true);
+      expect(await manager.getRoomState(jid), isNull);
+      expect(holder.sentEvents.last, isA<MucRoomLeftEvent>());
+    },
+  );
+
+  for (final resume in [true, false]) {
+    test(
+      '${resume ? 'resumed' : 'new'} room confirms self-presence without a subject',
+      () async {
+        final sent = Completer<void>();
+        final holder = TestingManagerHolder(
+          sendStanza: (_) async {
+            sent.complete();
+            return null;
+          },
+        );
+        final manager = MUCManager();
+        await holder.register([manager]);
+        final jid = JID.fromString('room@conference.test');
+        final joining = manager.joinRoom(
+          jid,
+          'me',
+          resume: resume,
+          maxHistoryStanzas: 0,
+        );
+        await sent.future;
+        final self = Stanza.presence(
+          from: 'room@conference.test/me',
+          children: [
+            XMLNode.xmlns(
+              tag: 'x',
+              xmlns: mucUserXmlns,
+              children: [
+                XMLNode(
+                  tag: 'item',
+                  attributes: {'role': 'moderator', 'affiliation': 'owner'},
+                ),
+                XMLNode(tag: 'status', attributes: {'code': '110'}),
+                if (!resume)
+                  XMLNode(tag: 'status', attributes: {'code': '201'}),
+              ],
+            ),
+          ],
+        );
+        final handler = manager.getIncomingStanzaHandlers().singleWhere(
+          (h) => h.tagXmlns == mucUserXmlns && h.stanzaTag == 'presence',
+        );
+        await handler.callback(
+          self,
+          StanzaHandlerData(false, false, self, TypedMap()),
+        );
+        expect((await joining).get<bool>(), isTrue);
+        final room = await manager.getRoomState(jid);
+        expect(room!.joined, isTrue);
+        expect(room.affiliation, Affiliation.owner);
+        expect(room.role, Role.moderator);
+        expect(room.created, !resume);
+        final destroyed = Stanza.presence(
+          from: 'room@conference.test/me',
+          type: 'unavailable',
+          children: [
+            XMLNode.xmlns(
+              tag: 'x',
+              xmlns: mucUserXmlns,
+              children: [XMLNode(tag: 'destroy')],
+            ),
+          ],
+        );
+        await handler.callback(
+          destroyed,
+          StanzaHandlerData(false, false, destroyed, TypedMap()),
+        );
+        expect(await manager.getRoomState(jid), isNull);
+        expect(holder.sentEvents.last, isA<MucRoomLeftEvent>());
+      },
+    );
+  }
 
   test(
     'only a successful admin query can report an empty affiliation list',

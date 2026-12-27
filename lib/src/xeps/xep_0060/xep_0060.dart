@@ -738,7 +738,7 @@ class PubSubManager extends XmppManagerBase {
     String itemId, {
     bool notify = false,
   }) async {
-    final request = (await getAttributes().sendStanza(
+    final request = await getAttributes().sendStanza(
       StanzaDetails(
         Stanza.iq(
           type: 'set',
@@ -767,11 +767,10 @@ class PubSubManager extends XmppManagerBase {
         ),
         shouldEncrypt: false,
       ),
-    ))!;
-
+    );
+    if (request == null) return Result(MalformedResponseError());
     if (request.attributes['type'] != 'result') {
-      // TODO(Unknown): Be more specific
-      return Result(UnknownPubSubError());
+      return Result(getPubSubError(request));
     }
 
     return const Result(true);

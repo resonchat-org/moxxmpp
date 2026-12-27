@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:collection/collection.dart';
 import 'package:synchronized/synchronized.dart';
 
 import 'package:moxxmpp/src/events.dart';
@@ -35,8 +36,9 @@ class MUCManager extends XmppManagerBase {
   /// Map a room's JID to its RoomState
   final Map<JID, RoomState> _mucRoomCache = {};
 
-  /// Mapp a room's JID to a completer waiting for the completion of the join process.
-  final Map<JID, Completer<Result<bool, MUCError>>> _mucRoomJoinCompleter = {};
+  /// A pending join and whether self-presence alone can confirm occupancy.
+  final _joins =
+      <JID, ({Completer<Result<bool, MUCError>> result, bool resume})>{};
 
   /// Cache lock
   final Lock _cacheLock = Lock();
@@ -97,8 +99,14 @@ class MUCManager extends XmppManagerBase {
     await _cacheLock.synchronized(() async {
       // Mark all groupchats as not joined.
       for (final jid in _mucRoomCache.keys) {
-        _mucRoomCache[jid]!.joined = false;
-        _mucRoomJoinCompleter[jid] = Completer();
+        _mucRoomCache[jid]!
+          ..joined = false
+          ..created = false
+          ..members.clear();
+        _joins[jid] = (
+          result: _joins[jid]?.result ?? Completer(),
+          resume: false,
+        );
 
         // Re-join all MUCs.
         final state = _mucRoomCache[jid]!;
@@ -164,10 +172,14 @@ class MUCManager extends XmppManagerBase {
   /// stanza with the appropriate attributes to join the room. Returns a [Result]
   /// with a boolean value indicating success or failure, or an [MUCError]
   /// if applicable.
+  ///
+  /// With [resume], an existing occupant may receive only self-presence
+  /// after stream resumption. The room need not send its subject again.
   Future<Result<bool, MUCError>> joinRoom(
     JID roomJid,
     String nick, {
     int? maxHistoryStanzas,
+    bool resume = false,
   }) async {
     if (nick.isEmpty) {
       return Result(NoNicknameSpecified());
@@ -175,6 +187,7 @@ class MUCManager extends XmppManagerBase {
 
     final completer = await _cacheLock
         .synchronized<Completer<Result<bool, MUCError>>>(() {
+          _joins.remove(roomJid)?.result.complete(Result(RoomNotJoinedError()));
           _mucRoomCache[roomJid] = RoomState(
             roomJid: roomJid,
             nick: nick,
@@ -182,7 +195,7 @@ class MUCManager extends XmppManagerBase {
           );
 
           final completer = Completer<Result<bool, MUCError>>();
-          _mucRoomJoinCompleter[roomJid] = completer;
+          _joins[roomJid] = (result: completer, resume: resume);
           return completer;
         });
 
@@ -228,6 +241,7 @@ class MUCManager extends XmppManagerBase {
     final nick = await _cacheLock.synchronized(() {
       final nick = _mucRoomCache[roomJid]?.nick;
       _mucRoomCache.remove(roomJid);
+      _joins.remove(roomJid)?.result.complete(Result(RoomNotJoinedError()));
       return nick;
     });
     if (nick == null) {
@@ -315,7 +329,7 @@ class MUCManager extends XmppManagerBase {
       // Only failures of a join we are waiting on matter. Presence errors from
       // elsewhere on the server are not ours to resolve.
       if (_mucRoomCache[bareFrom] == null) return state;
-      final completer = _mucRoomJoinCompleter[bareFrom];
+      final completer = _joins[bareFrom]?.result;
       if (completer == null || completer.isCompleted) return state;
 
       final errorTag = presence.firstTag('error');
@@ -343,9 +357,15 @@ class MUCManager extends XmppManagerBase {
 
       _mucRoomCache.remove(bareFrom);
       completer.complete(result);
-      _mucRoomJoinCompleter.remove(bareFrom);
+      _joins.remove(bareFrom);
       return StanzaHandlerData(true, false, presence, state.extensions);
     });
+  }
+
+  void _completeJoin(RoomState room) {
+    room.joined = true;
+    _joins.remove(room.roomJid)?.result.complete(const Result(true));
+    logger.finest('${room.roomJid} is now joined');
   }
 
   Future<StanzaHandlerData> _onPresence(
@@ -374,23 +394,46 @@ class MUCManager extends XmppManagerBase {
       }
 
       final x = presence.firstTag('x', xmlns: mucUserXmlns)!;
-      final item = x.firstTag('item')!;
+      final unavailable = presence.attributes['type'] == 'unavailable';
       final statuses = x
           .findTags('status')
-          .map((s) => s.attributes['code']! as String)
-          .toList();
-      final role = Role.fromString(item.attributes['role']! as String);
-      final affiliation = Affiliation.fromString(
-        item.attributes['affiliation']! as String,
+          .map((s) => s.attributes['code'])
+          .toSet();
+      final self = statuses.contains(selfPresenceStatus);
+      final item = x.firstTag('item');
+      // A nick change is also announced by unavailable presence. It does not
+      // end membership. Other occupants may leave during the initial roster.
+      if (unavailable &&
+          from.resource == room.nick &&
+          (x.firstTag('destroy') != null ||
+              (self && !statuses.contains(nicknameChangedStatus)))) {
+        _mucRoomCache.remove(bareFrom);
+        _joins.remove(bareFrom)?.result.complete(Result(RoomNotJoinedError()));
+        getAttributes().sendEvent(MucRoomLeftEvent(bareFrom));
+        return StanzaHandlerData(true, false, presence, state.extensions);
+      }
+      if (item == null) return state;
+      final role = Role.values.firstWhereOrNull(
+        (r) => r.value == item.attributes['role'],
       );
+      final affiliation = Affiliation.values.firstWhereOrNull(
+        (a) => a.value == item.attributes['affiliation'],
+      );
+      if (role == null || affiliation == null) return state;
+      final previous = room.members[from.resource];
+      if (room.joined &&
+          !statuses.contains(nicknameChangedStatus) &&
+          ((previous != null && previous.affiliation != affiliation) ||
+              statuses.contains('301') ||
+              statuses.contains('321'))) {
+        getAttributes().sendEvent(MucAffiliationsChangedEvent(bareFrom));
+      }
 
-      // Gajim GroupchatParticipant: availability + <show/> from MUC presence.
-      final unavailable = presence.attributes['type'] == 'unavailable';
       final show = unavailable
           ? null
           : PresenceShow.parse(presence.firstTag('show')?.innerText());
 
-      if (statuses.contains(selfPresenceStatus)) {
+      if (self && !unavailable) {
         if (room.joined) {
           if (room.nick != from.resource ||
               room.affiliation != affiliation ||
@@ -415,34 +458,32 @@ class MUCManager extends XmppManagerBase {
           realJid: _realJidOf(item),
           show: show,
         );
-        if (!unavailable || role != Role.none) {
-          room.members[from.resource] = selfMember;
-          if (room.joined) {
-            // So <show/> changes republish the member list.
-            getAttributes().sendEvent(MemberChangedEvent(bareFrom, selfMember));
-          }
-        } else {
-          room.members.remove(from.resource);
+        room.members[from.resource] = selfMember;
+        if (room.joined) {
+          getAttributes().sendEvent(MemberChangedEvent(bareFrom, selfMember));
+        }
+        // A new room may withhold the subject until configured.
+        final join = _joins[bareFrom];
+        if (role != Role.none && join != null) {
+          room.created = statuses.contains(roomCreatedStatus);
+          if (room.created || join.resume) _completeJoin(room);
         }
         logger.finest('Self-presence handled');
         return StanzaHandlerData(true, false, presence, state.extensions);
       }
 
       if (unavailable) {
-        if (role == Role.none) {
-          // Cannot happen while joining, so we assume we are joined
-          assert(
-            room.joined,
-            'Should not receive unavailable with role="none" while joining',
-          );
+        if (!statuses.contains(nicknameChangedStatus)) {
           room.members.remove(from.resource);
-          getAttributes().sendEvent(MemberLeftEvent(bareFrom, from.resource));
-        } else if (statuses.contains(nicknameChangedStatus)) {
-          assert(room.joined, 'Should not receive nick change while joining');
-          final newNick = item.attributes['nick']! as String;
+          if (room.joined) {
+            getAttributes().sendEvent(MemberLeftEvent(bareFrom, from.resource));
+          }
+        } else {
+          final newNick = item.attributes['nick'];
+          if (newNick is! String || newNick.isEmpty) return state;
           final member = RoomMember(
             newNick,
-            Affiliation.fromString(item.attributes['affiliation']! as String),
+            affiliation,
             role,
             realJid: _realJidOf(item),
             show: show,
@@ -462,7 +503,7 @@ class MUCManager extends XmppManagerBase {
       } else {
         final member = RoomMember(
           from.resource,
-          Affiliation.fromString(item.attributes['affiliation']! as String),
+          affiliation,
           role,
           realJid: _realJidOf(item),
           show: show,
@@ -537,11 +578,7 @@ class MUCManager extends XmppManagerBase {
           message.firstTag('thread') == null) {
         // The room subject marks the end of the join flow.
         if (!roomState.joined) {
-          // Mark the room as joined.
-          _mucRoomCache[roomJid]!.joined = true;
-          _mucRoomJoinCompleter[roomJid]!.complete(const Result(true));
-          _mucRoomJoinCompleter.remove(roomJid);
-          logger.finest('$roomJid is now joined');
+          _completeJoin(roomState);
         }
 
         final subject = subjectTag.innerText();

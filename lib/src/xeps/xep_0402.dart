@@ -339,8 +339,16 @@ class BookmarksManager extends XmppManagerBase {
     await _ensureFeatures();
     final bare = JID.fromString(roomJid).toBare().toString();
     if (_native) {
-      final ok = await _pubsub.retract(_ownBare, bookmarks2Xmlns, bare);
-      if (ok.isType<PubSubError>()) return Result(ok.get<PubSubError>());
+      final ok = await _pubsub.retract(
+        _ownBare,
+        bookmarks2Xmlns,
+        bare,
+        notify: true,
+      );
+      if (ok.isType<PubSubError>() &&
+          !pubSubErrorMeansAbsent(ok.get<PubSubError>())) {
+        return ok;
+      }
       _bookmarks.remove(bare.toLowerCase());
       _emit();
       return const Result(true);
