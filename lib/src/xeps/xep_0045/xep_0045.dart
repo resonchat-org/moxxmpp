@@ -332,28 +332,17 @@ class MUCManager extends XmppManagerBase {
       final completer = _joins[bareFrom]?.result;
       if (completer == null || completer.isCompleted) return state;
 
-      final errorTag = presence.firstTag('error');
-      final condition = errorTag?.firstTagByXmlns(fullStanzaXmlns)?.tag;
-      final Result<bool, MUCError> result;
-      switch (condition) {
-        case 'forbidden':
-          result = Result(JoinForbiddenError());
-        case 'not-authorized':
-          // Distinguished from `forbidden` because they need different
-          // sentences: one means "you are not allowed", the other "you need a
-          // password this client does not handle".
-          result = Result(PasswordRequiredError());
-        case 'conflict':
-          result = Result(NicknameTakenError());
-        case 'not-allowed':
-          result = Result(BannedFromRoomError());
-        case 'item-not-found':
-          result = Result(RoomNotFoundError());
-        case 'service-unavailable':
-          result = Result(RoomFullError());
-        default:
-          result = Result(MUCUnspecificError());
-      }
+      final MUCRequestException(:condition, :text) =
+          MUCRequestException.fromStanza(presence);
+      final result = Result<bool, MUCError>(switch (condition) {
+        'not-allowed' => JoinForbiddenError(text),
+        'not-authorized' => PasswordRequiredError(text),
+        'conflict' => NicknameTakenError(text),
+        'forbidden' => BannedFromRoomError(text),
+        'service-unavailable' => RoomFullError(text),
+        'item-not-found' => RoomNotFoundError(text),
+        _ => MUCUnspecificError(condition, text),
+      });
 
       _mucRoomCache.remove(bareFrom);
       completer.complete(result);

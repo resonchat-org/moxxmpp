@@ -11,6 +11,58 @@ import '../helpers/xmpp.dart';
 void main() {
   initLogger();
 
+  for (final condition in [
+    'forbidden',
+    'not-allowed',
+    'registration-required',
+  ]) {
+    test(
+      'join preserves $condition even when the explanation comes first',
+      () async {
+        final sent = Completer<void>();
+        final holder = TestingManagerHolder(
+          sendStanza: (_) async {
+            sent.complete();
+            return null;
+          },
+        );
+        final manager = MUCManager();
+        await holder.register([manager]);
+        final room = JID.fromString('room@conference.test');
+        final joining = manager.joinRoom(room, 'me', resume: true);
+        await sent.future;
+        final stanza = Stanza.presence(
+          from: '$room/me',
+          type: 'error',
+          children: [
+            XMLNode(
+              tag: 'error',
+              children: [
+                XMLNode.xmlns(
+                  tag: 'text',
+                  xmlns: fullStanzaXmlns,
+                  text: 'Reason',
+                ),
+                XMLNode.xmlns(tag: condition, xmlns: fullStanzaXmlns),
+              ],
+            ),
+          ],
+        );
+        final handler = manager.getIncomingStanzaHandlers().singleWhere(
+          (h) => h.tagName == 'error' && h.stanzaTag == 'presence',
+        );
+        await handler.callback(
+          stanza,
+          StanzaHandlerData(false, false, stanza, TypedMap()),
+        );
+        final error = (await joining).get<MUCError>() as MUCJoinError;
+        expect(error.condition, condition);
+        expect(error.text, 'Reason');
+        expect(error is BannedFromRoomError, condition == 'forbidden');
+      },
+    );
+  }
+
   test(
     'membership revocation, self rename and kick invalidate distinct state',
     () async {

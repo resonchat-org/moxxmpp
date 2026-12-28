@@ -23,7 +23,7 @@ class Identity {
       attributes: {
         'category': category,
         'type': type,
-        'name': name,
+        if (name != null) 'name': name,
         if (lang != null) 'xml:lang': lang,
       },
     );

@@ -151,6 +151,8 @@ class DiscoManager extends XmppManagerBase {
     _discoInfoCallbacks[node] = callback;
   }
 
+  void unregisterInfoCallback(String node) => _discoInfoCallbacks.remove(node);
+
   /// Register a callback [callback] for a disco#items query on [node].
   void registerItemsCallback(String node, DiscoItemsRequestCallback callback) {
     _discoItemsCallbacks[node] = callback;

@@ -42,6 +42,29 @@ void main() {
     socket,
   )..connectionSettings = settings;
 
+  test('a resource conflict retries once with server assignment', () async {
+    final socket = StubTCPSocket([
+      ...buildAuthenticatedPlay(settings).take(3),
+      StanzaExpectation(
+        '<iq xmlns="jabber:client" type="set" id="a"><bind xmlns="$bindXmlns"><resource>Client.1234</resource></bind></iq>',
+        '<iq xmlns="jabber:client" type="error" id="a"><error type="cancel"><conflict xmlns="urn:ietf:params:xml:ns:xmpp-stanzas"/></error></iq>',
+        ignoreId: true,
+        adjustId: true,
+      ),
+      bindExchange('user@example.org'),
+    ]);
+    final conn = connection(socket);
+    await conn.registerFeatureNegotiators([
+      SaslPlainNegotiator(),
+      ResourceBindingNegotiator(resource: 'Client.1234'),
+    ]);
+    await conn
+        .connect(waitUntilLogin: true)
+        .timeout(const Duration(seconds: 2));
+    expect(conn.resource, 'MU29eEZn');
+    await conn.disconnect();
+  });
+
   test('bind requires the matching IQ and a full JID from our domain', () async {
     for (final (id, payload) in [
       (

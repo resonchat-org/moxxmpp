@@ -134,6 +134,37 @@ class StubbedDiscoManager extends DiscoManager {
 }
 
 void main() {
+  test(
+    'refresh replaces the advertised node and omits a disabled identity name',
+    () async {
+      late XMLNode advertised;
+      final holder = TestingManagerHolder(
+        sendStanza: (details) async {
+          advertised = details.stanza.firstTag('c', xmlns: capsXmlns)!;
+          return null;
+        },
+      );
+      final dm = DiscoManager([
+        const Identity(category: 'client', type: 'pc', name: 'Client'),
+      ]);
+      final presence = PresenceManager();
+      final caps = EntityCapabilitiesManager('https://example.org');
+      await holder.register([dm, presence, caps]);
+      await presence.sendPresence();
+      expect(advertised.attributes['node'], 'https://example.org');
+      final previous = advertised.attributes['ver'];
+      dm.identities[0] = const Identity(category: 'client', type: 'pc');
+      await caps.refreshFeatures(node: 'urn:uuid:123');
+      await presence.sendPresence();
+      expect(advertised.attributes['node'], 'urn:uuid:123');
+      expect(advertised.attributes['ver'], isNot(previous));
+      expect(
+        dm.getDiscoInfo(null).toXml().firstTag('identity')!.attributes,
+        isNot(contains('name')),
+      );
+    },
+  );
+
   initLogger();
 
   test('Test XEP example', () async {

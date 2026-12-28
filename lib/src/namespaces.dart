@@ -97,6 +97,9 @@ const nickXmlns = 'http://jabber.org/protocol/nick';
 // XEP-0085
 const chatStateXmlns = 'http://jabber.org/protocol/chatstates';
 
+// XEP-0092
+const softwareVersionXmlns = 'jabber:iq:version';
+
 // XEP-0114
 const componentAcceptXmlns = 'jabber:component:accept';
 

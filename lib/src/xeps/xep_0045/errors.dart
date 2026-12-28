@@ -1,3 +1,6 @@
+import 'package:moxxmpp/src/namespaces.dart';
+import 'package:moxxmpp/src/stringxml.dart';
+
 /// Represents an error related to Multi-User Chat (MUC).
 abstract class MUCError {}
 
@@ -18,45 +21,56 @@ class NoNicknameSpecified extends MUCError {}
 /// that room.
 class RoomNotJoinedError extends MUCError {}
 
-/// Indicates that the MUC forbids us from joining, i.e. when we're banned.
-class JoinForbiddenError extends MUCError {}
+/// The standard stanza condition and optional human-readable server text.
+class MUCRequestException implements Exception {
+  MUCRequestException(this.condition, [this.text]);
 
-/// Indicates that an unspecific error occurred while joining.
-class MUCUnspecificError extends MUCError {}
+  factory MUCRequestException.fromStanza(XMLNode stanza) {
+    final error = stanza.firstTag('error');
+    final tags = error?.findTagsByXmlns(fullStanzaXmlns);
+    final condition = tags
+        ?.where((node) => node.tag != 'text')
+        .firstOrNull
+        ?.tag;
+    final text = error?.firstTag('text', xmlns: fullStanzaXmlns)?.innerText();
+    return MUCRequestException(condition, text);
+  }
 
-/// The room needs a password this client does not implement.
-///
-/// Its own type rather than [JoinForbiddenError], because "you are not allowed"
-/// and "you need a password" need different sentences and one generic refusal
-/// forces both into one.
-class PasswordRequiredError implements MUCError {
+  final String? condition;
+  final String? text;
+
   @override
-  String toString() => 'the room requires a password';
+  String toString() => condition ?? 'MUC request failed';
 }
 
-/// The requested nickname is already in use.
-class NicknameTakenError implements MUCError {
-  @override
-  String toString() => 'the nickname is already in use in this room';
+class MUCJoinError extends MUCRequestException implements MUCError {
+  MUCJoinError(super.condition, [super.text]);
 }
 
-/// This account is banned from the room.
-class BannedFromRoomError implements MUCError {
-  @override
-  String toString() => 'this account is banned from the room';
+class JoinForbiddenError extends MUCJoinError {
+  JoinForbiddenError([String? text]) : super('not-allowed', text);
 }
 
-/// The room is at its occupant limit.
-class RoomFullError implements MUCError {
-  @override
-  String toString() => 'the room is full';
+class PasswordRequiredError extends MUCJoinError {
+  PasswordRequiredError([String? text]) : super('not-authorized', text);
 }
 
-/// The service answered, but it does not have the room the client asked for.
-///
-/// Its own type because it is the one refusal where the *address* is the likely
-/// mistake, and "could not join" sends the user looking for the wrong problem.
-class RoomNotFoundError implements MUCError {
-  @override
-  String toString() => 'the service does not have that room';
+class NicknameTakenError extends MUCJoinError {
+  NicknameTakenError([String? text]) : super('conflict', text);
+}
+
+class BannedFromRoomError extends MUCJoinError {
+  BannedFromRoomError([String? text]) : super('forbidden', text);
+}
+
+class RoomFullError extends MUCJoinError {
+  RoomFullError([String? text]) : super('service-unavailable', text);
+}
+
+class RoomNotFoundError extends MUCJoinError {
+  RoomNotFoundError([String? text]) : super('item-not-found', text);
+}
+
+class MUCUnspecificError extends MUCJoinError {
+  MUCUnspecificError([super.condition, super.text]);
 }

@@ -14,12 +14,13 @@ class ResourceBindingFailedError extends NegotiatorError {
   bool isRecoverable() => true;
 }
 
-/// A negotiator that implements resource binding against a random server-provided
-/// resource.
+/// Request a client-selected resource, falling back to server assignment on conflict.
 class ResourceBindingNegotiator extends XmppFeatureNegotiatorBase {
-  ResourceBindingNegotiator()
+  ResourceBindingNegotiator({this.resource})
     : super(0, false, bindXmlns, resourceBindingNegotiator);
 
+  final String? resource;
+  bool _fallback = false;
   String? _requestId;
 
   @override
@@ -35,13 +36,38 @@ class ResourceBindingNegotiator extends XmppFeatureNegotiatorBase {
   Future<Result<NegotiatorState, NegotiatorError>> negotiate(
     XMLNode nonza,
   ) async {
+    if (!_fallback &&
+        resource != null &&
+        _requestId != null &&
+        nonza.tag == 'iq' &&
+        nonza.attributes['id'] == _requestId &&
+        nonza.attributes['type'] == 'error' &&
+        nonza
+                .firstTag('error')
+                ?.firstTag(
+                  'conflict',
+                  xmlns: 'urn:ietf:params:xml:ns:xmpp-stanzas',
+                ) !=
+            null) {
+      _fallback = true;
+      _requestId = null;
+    }
     if (_requestId == null) {
       _requestId = const Uuid().v4();
       final stanza = XMLNode.xmlns(
         tag: 'iq',
         xmlns: stanzaXmlns,
         attributes: {'type': 'set', 'id': _requestId!},
-        children: [XMLNode.xmlns(tag: 'bind', xmlns: bindXmlns)],
+        children: [
+          XMLNode.xmlns(
+            tag: 'bind',
+            xmlns: bindXmlns,
+            children: [
+              if (!_fallback && resource != null && resource!.isNotEmpty)
+                XMLNode(tag: 'resource', text: resource),
+            ],
+          ),
+        ],
       );
 
       attributes.sendNonza(stanza);
@@ -73,6 +99,7 @@ class ResourceBindingNegotiator extends XmppFeatureNegotiatorBase {
 
   @override
   void reset() {
+    _fallback = false;
     _requestId = null;
 
     super.reset();

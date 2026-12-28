@@ -87,7 +87,8 @@ class EntityCapabilitiesManager extends XmppManagerBase {
 
   /// The string that is both the node under which we advertise the disco info
   /// and the base for the actual node on which we respond to disco#info requests.
-  final String _capabilityHashBase;
+  String _capabilityHashBase;
+  String? _registeredNode;
 
   /// The cached capability hash.
   String? _capabilityHash;
@@ -131,11 +132,15 @@ class EntityCapabilitiesManager extends XmppManagerBase {
     return _capabilityHash!;
   }
 
-  Future<void> refreshFeatures() async {
+  Future<void> refreshFeatures({String? node}) async {
+    final disco = getAttributes().getManagerById<DiscoManager>(discoManager);
+    if (disco == null) return;
+    if (_registeredNode case final old?) disco.unregisterInfoCallback(old);
+    if (node != null) _capabilityHashBase = node;
     _capabilityHash = null;
-    getAttributes()
-        .getManagerById<DiscoManager>(discoManager)
-        ?.registerInfoCallback(await _getNode(), _onInfoQuery);
+    final current = await _getNode();
+    _registeredNode = current;
+    disco.registerInfoCallback(current, _onInfoQuery);
   }
 
   Future<String> _getNode() async {
@@ -357,9 +362,7 @@ class EntityCapabilitiesManager extends XmppManagerBase {
   Future<void> postRegisterCallback() async {
     await super.postRegisterCallback();
 
-    getAttributes()
-        .getManagerById<DiscoManager>(discoManager)
-        ?.registerInfoCallback(await _getNode(), _onInfoQuery);
+    await refreshFeatures();
 
     getAttributes()
         .getManagerById<PresenceManager>(presenceManager)
