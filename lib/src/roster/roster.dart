@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:collection/collection.dart';
 import 'package:meta/meta.dart';
 
@@ -27,6 +25,31 @@ class XmppRosterItem {
     this.name,
     this.groups = const [],
   });
+  static XmppRosterItem? _parse(XMLNode item) {
+    final jid = item.attributes['jid'];
+    final subscription = item.attributes['subscription'] ?? 'none';
+    if (item.tag != 'item' ||
+        jid is! String ||
+        jid.trim().isEmpty ||
+        subscription is! String ||
+        !const {
+          'none',
+          'to',
+          'from',
+          'both',
+          'remove',
+        }.contains(subscription)) {
+      return null;
+    }
+    return XmppRosterItem(
+      jid: jid,
+      subscription: subscription,
+      ask: item.attributes['ask'] as String?,
+      name: item.attributes['name'] as String?,
+      groups: item.findTags('group').map((group) => group.innerText()).toList(),
+    );
+  }
+
   final String jid;
   final String? name;
   final String subscription;
@@ -49,7 +72,7 @@ class XmppRosterItem {
       name.hashCode ^
       subscription.hashCode ^
       ask.hashCode ^
-      groups.hashCode;
+      const ListEquality<String>().hash(groups);
 
   @override
   String toString() {
@@ -134,6 +157,7 @@ class RosterManager extends XmppManagerBase {
     Stanza stanza,
     StanzaHandlerData state,
   ) async {
+    if (stanza.type != 'set') return state;
     final attrs = getAttributes();
     final from = stanza.attributes['from'] as String?;
     final selfJid = attrs.getConnectionSettings().jid;
@@ -144,10 +168,8 @@ class RosterManager extends XmppManagerBase {
     // - empty, i.e. not set
     // - a full JID of our own
     // Conversations RosterManager.push: non-server → sendErrorFor(Forbidden).
-    if (from != null && JID.fromString(from).toBare() != selfJid) {
-      logger.warning(
-        'Roster push invalid! Unexpected from attribute: ${stanza.toXml()}',
-      );
+    if (from != null && !JID.fromString(from).bareCompare(selfJid)) {
+      logger.warning('Ignoring roster push from an unexpected sender');
       await reply(state, 'error', [buildErrorElement('auth', 'forbidden')]);
       return state..done = true;
     }
@@ -168,26 +190,15 @@ class RosterManager extends XmppManagerBase {
       return state..done = true;
     }
 
-    logger.fine('Roster push: ${query.toXml()}');
-    final item = query.firstTag('item');
-
+    final item = query.children.length == 1
+        ? XmppRosterItem._parse(query.children.single)
+        : null;
     if (item == null) {
-      logger.warning('Received empty roster push');
+      await reply(state, 'error', [buildErrorElement('modify', 'bad-request')]);
       return state..done = true;
     }
-
-    unawaited(
-      _stateManager.handleRosterPush(
-        RosterPushResult(
-          XmppRosterItem(
-            jid: item.attributes['jid']! as String,
-            subscription: item.attributes['subscription']! as String,
-            ask: item.attributes['ask'] as String?,
-            name: item.attributes['name'] as String?,
-          ),
-          query.attributes['ver'] as String?,
-        ),
-      ),
+    await _stateManager.handleRosterPush(
+      RosterPushResult(item, query.attributes['ver'] as String?),
     );
 
     await reply(state, 'result', []);
@@ -213,20 +224,14 @@ class RosterManager extends XmppManagerBase {
     final List<XmppRosterItem> items;
     String? rosterVersion;
     if (query != null) {
-      items = query.children
-          .map(
-            (item) => XmppRosterItem(
-              name: item.attributes['name'] as String?,
-              jid: item.attributes['jid']! as String,
-              subscription: item.attributes['subscription']! as String,
-              ask: item.attributes['ask'] as String?,
-              groups: item
-                  .findTags('group')
-                  .map((groupNode) => groupNode.innerText())
-                  .toList(),
-            ),
-          )
-          .toList();
+      items = [];
+      final seen = <String>{};
+      for (final child in query.children) {
+        final item = XmppRosterItem._parse(child);
+        // Never replace valid cached contacts with a partial response.
+        if (item == null || !seen.add(item.jid)) return Result(UnknownError());
+        items.add(item);
+      }
 
       rosterVersion = query.attributes['ver'] as String?;
     } else if (requestedRosterVersion != null) {
@@ -241,7 +246,7 @@ class RosterManager extends XmppManagerBase {
 
     final result = RosterRequestResult(items, rosterVersion);
 
-    unawaited(_stateManager.handleRosterFetch(result));
+    await _stateManager.handleRosterFetch(result);
 
     return Result(result);
   }
@@ -271,7 +276,10 @@ class RosterManager extends XmppManagerBase {
     }
 
     final responseQuery = response.firstTag('query', xmlns: rosterXmlns);
-    return _handleRosterResponse(responseQuery, rosterVersion);
+    return _handleRosterResponse(
+      responseQuery,
+      query.attributes['ver'] as String?,
+    );
   }
 
   /// Requests a series of roster pushes according to RFC6121. Requires that the server
@@ -301,7 +309,7 @@ class RosterManager extends XmppManagerBase {
     }
 
     final query = result.firstTag('query', xmlns: rosterXmlns);
-    return _handleRosterResponse(query, rosterVersion);
+    return _handleRosterResponse(query, rosterVersion ?? '');
   }
 
   bool rosterVersioningAvailable() {

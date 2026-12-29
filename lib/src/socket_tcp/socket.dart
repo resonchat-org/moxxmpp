@@ -31,10 +31,15 @@ typedef TcpSocketSecure =
 class TCPSocketWrapper extends BaseSocketWrapper {
   TCPSocketWrapper(
     this._logIncomingOutgoing, {
+    this.directFirst = false,
     TcpSocketConnect? connectSocket,
     TcpSocketSecure? secureSocket,
   }) : _connectSocket = connectSocket ?? defaultTcpConnect,
        _secureSocket = secureSocket ?? defaultTcpSecure;
+
+  /// Probe the domain before disclosing it to a third-party SRV resolver.
+  final bool directFirst;
+  int _generation = 0;
 
   /// Default direct connect (no proxy).
   static Future<Socket> defaultTcpConnect(
@@ -97,9 +102,7 @@ class TCPSocketWrapper extends BaseSocketWrapper {
   bool managesKeepalives() => false;
 
   /// Allow the socket to be destroyed by cancelling internal subscriptions.
-  void destroy() {
-    _socketSubscription?.cancel();
-  }
+  void destroy() => close();
 
   /// Called on connect to perform a SRV query against [domain]. If [dnssec] is true,
   /// then DNSSEC validation should be performed.
@@ -120,106 +123,74 @@ class TCPSocketWrapper extends BaseSocketWrapper {
     return false;
   }
 
-  Future<bool> _xep368Connect(String domain) async {
-    // TODO(Unknown): Maybe do DNSSEC one day
-    final results = await srvQuery('_xmpps-client._tcp.$domain', false);
-    if (results.isEmpty) {
-      return false;
-    }
-
-    var failedDueToTLS = false;
-    results.sort(srvRecordSortComparator);
-    for (final srv in results) {
+  Future<bool> _discover(
+    String domain,
+    int generation, {
+    required bool tls,
+  }) async {
+    final service = tls ? '_xmpps-client' : '_xmpp-client';
+    final records = await srvQuery('$service._tcp.$domain', false);
+    if (generation != _generation) return false;
+    var tlsFailed = false;
+    for (final srv in records.toList()..sort(srvRecordSortComparator)) {
+      if (generation != _generation) return false;
+      if (!tls && directFirst && srv.target == domain && srv.port == 5222) {
+        continue;
+      }
       try {
-        _log.finest(
-          'Attempting secure connection to ${srv.target}:${srv.port}...',
-        );
-
-        // Workaround: We cannot set the SNI directly when using SecureSocket.connect.
-        // instead, we connect using a regular socket and then secure it. This allows
-        // us to set the SNI to whatever we want.
-        final sock = await _connectSocket(
+        if (await _dial(
           srv.target,
           srv.port,
-          timeout: const Duration(seconds: 5),
-        );
-        _socket = await _secureSocket(
-          sock,
-          host: domain,
-          supportedProtocols: const [xmppClientALPNId],
-          onBadCertificate: (cert) => onBadCertificate(cert, domain),
-        );
-
-        _secure = true;
-        _log.finest('Success!');
-        return true;
-      } on Exception catch (e) {
-        _log.finest('Failure! $e');
-
-        if (e is HandshakeException) {
-          failedDueToTLS = true;
+          generation,
+          tlsHost: tls ? domain : null,
+        )) {
+          return true;
         }
+      } on HandshakeException {
+        tlsFailed = true;
       }
     }
-
-    if (failedDueToTLS) {
+    if (tlsFailed && generation == _generation) {
       _eventStream.add(XmppSocketTLSFailedEvent());
     }
-
     return false;
   }
 
-  Future<bool> _rfc6120Connect(String domain) async {
-    // TODO(Unknown): Maybe do DNSSEC one day
-    final results = await srvQuery('_xmpp-client._tcp.$domain', false);
-    results.sort(srvRecordSortComparator);
-
-    for (final srv in results) {
-      try {
-        _log.finest('Attempting connection to ${srv.target}:${srv.port}...');
-        _socket = await _connectSocket(
-          srv.target,
-          srv.port,
-          timeout: const Duration(seconds: 5),
-        );
-
-        _log.finest('Success!');
-        return true;
-      } on Exception catch (e) {
-        _log.finest('Failure! $e');
-        continue;
-      }
-    }
-
-    return _rfc6120FallbackConnect(domain);
-  }
-
-  /// Connect to [host] with port [port] and returns true if the connection
-  /// was successfully established. Does not setup the streams as this has
-  /// to be done by the caller.
-  Future<bool> _hostPortConnect(String host, int port) async {
+  Future<bool> _dial(
+    String host,
+    int port,
+    int generation, {
+    String? tlsHost,
+  }) async {
+    Socket? socket;
     try {
-      _log.finest('Attempting fallback connection to $host:$port...');
-      _socket = await _connectSocket(
+      socket = await _connectSocket(
         host,
         port,
         timeout: const Duration(seconds: 5),
       );
-      _log.finest('Success!');
+      if (generation != _generation) return false;
+      if (tlsHost != null) {
+        socket = await _secureSocket(
+          socket,
+          host: tlsHost,
+          supportedProtocols: const [xmppClientALPNId],
+          onBadCertificate: (cert) => onBadCertificate(cert, tlsHost),
+        );
+        if (generation != _generation) return false;
+      }
+      _socket = socket;
+      socket = null;
+      _secure = tlsHost != null;
+      _setupStreams();
       return true;
     } on Exception catch (e) {
-      _log.finest('Failure! $e');
+      if (tlsHost != null && e is HandshakeException) rethrow;
+      _log.finest('Connection failed: $e');
       return false;
+    } finally {
+      socket?.destroy();
     }
-  }
-
-  /// Connect to [domain] using the default C2S port of XMPP. Returns
-  /// true if the connection was successful. Does not setup the streams
-  /// as [_rfc6120FallbackConnect] should only be called from
-  /// [_rfc6120Connect], which already sets the streams up on a successful
-  /// connection.
-  Future<bool> _rfc6120FallbackConnect(String domain) async {
-    return _hostPortConnect(domain, 5222);
   }
 
   @override
@@ -234,6 +205,7 @@ class TCPSocketWrapper extends BaseSocketWrapper {
       return false;
     }
 
+    final plain = _socket!;
     try {
       // The socket is closed during the entire process
       _expectSocketClosure = true;
@@ -251,17 +223,23 @@ class TCPSocketWrapper extends BaseSocketWrapper {
 
       // Pass [domain] as TLS host/SNI. Required when the TCP peer is a SOCKS
       // proxy (remote address is 127.0.0.1) — same as direct-TLS connect above.
-      _socket = await _secureSocket(
-        _socket!,
+      final upgraded = await _secureSocket(
+        plain,
         host: domain,
         supportedProtocols: const [xmppClientALPNId],
         onBadCertificate: (cert) => onBadCertificate(cert, domain),
       );
 
+      if (!identical(plain, _socket)) {
+        upgraded.destroy();
+        return false;
+      }
+      _socket = upgraded;
       _secure = true;
       _setupStreams();
       return true;
     } on Exception catch (e) {
+      if (!identical(plain, _socket)) return false;
       _log.severe('Failed to secure socket: $e');
 
       if (e is HandshakeException) {
@@ -315,54 +293,29 @@ class TCPSocketWrapper extends BaseSocketWrapper {
 
   @override
   Future<bool> connect(String domain, {String? host, int? port}) async {
-    _secure = false;
-
-    // Connection order:
-    // 1. host:port, if given
-    // 2. XEP-0368
-    // 3. RFC 6120
-    // 4. RFC 6120 fallback
-
-    if (host != null && port != null) {
-      _log.finest('Specific host and port given');
-      if (await _hostPortConnect(host, port)) {
-        _setupStreams();
-        return true;
-      } else {
-        return false;
-      }
-    }
-
-    if (await _xep368Connect(domain)) {
-      _setupStreams();
-      return true;
-    }
-
-    // NOTE: _rfc6120Connect already attempts the fallback
-    if (await _rfc6120Connect(domain)) {
-      _setupStreams();
-      return true;
-    }
-
-    return false;
+    close();
+    final generation = _generation;
+    if (host != null && port != null) return _dial(host, port, generation);
+    if (directFirst && await _dial(domain, 5222, generation)) return true;
+    if (generation != _generation) return false;
+    if (await _discover(domain, generation, tls: true)) return true;
+    if (generation != _generation) return false;
+    if (await _discover(domain, generation, tls: false)) return true;
+    if (generation != _generation || directFirst) return false;
+    return _dial(domain, 5222, generation);
   }
 
   @override
   void close() {
+    _generation++;
     _expectSocketClosure = true;
-
-    if (_socketSubscription != null) {
-      _log.finest('Closing socket subscription');
-      _socketSubscription!.cancel();
-    }
-
-    if (_socket == null) {
-      _log.warning('Failed to close socket since _socket is null');
-      return;
-    }
-
+    _secure = false;
+    final socket = _socket;
+    _socket = null;
+    _socketSubscription?.cancel();
+    _socketSubscription = null;
     try {
-      _socket!.close();
+      socket?.close();
     } catch (e) {
       _log.warning('Closing socket threw exception: $e');
     }

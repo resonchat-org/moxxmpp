@@ -167,6 +167,16 @@ class SubscriptionRequestReceivedEvent extends XmppEvent {
   final JID from;
 }
 
+/// RFC 6121 replies and withdrawals are distinct from incoming requests.
+enum SubscriptionChange { subscribed, unsubscribed, unsubscribe }
+
+class SubscriptionChangedEvent extends XmppEvent {
+  SubscriptionChangedEvent({required this.from, required this.change});
+
+  final JID from;
+  final SubscriptionChange change;
+}
+
 /// Triggered when we receive a new or updated avatar via XEP-0084
 class UserAvatarUpdatedEvent extends XmppEvent {
   UserAvatarUpdatedEvent(this.jid, this.metadata);

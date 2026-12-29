@@ -4,13 +4,6 @@ import 'package:synchronized/synchronized.dart';
 import 'package:moxxmpp/src/events.dart';
 import 'package:moxxmpp/src/roster/roster.dart';
 
-class _RosterProcessTriple {
-  const _RosterProcessTriple(this.removed, this.modified, this.added);
-  final String? removed;
-  final XmppRosterItem? modified;
-  final XmppRosterItem? added;
-}
-
 class RosterCacheLoadResult {
   const RosterCacheLoadResult(this.version, this.roster);
   final String? version;
@@ -20,8 +13,8 @@ class RosterCacheLoadResult {
 /// This class manages the roster state in order to correctly process and persist
 /// roster pushes and facilitate roster versioning requests.
 abstract class BaseRosterStateManager {
-  /// The cached version of the roster. If null, then it has not been loaded yet.
-  List<XmppRosterItem>? _currentRoster;
+  /// Indexed by bare JID. A null map has not yet been loaded.
+  Map<String, XmppRosterItem>? _currentRoster;
 
   /// The cached version of the roster version.
   String? _currentVersion;
@@ -73,100 +66,67 @@ abstract class BaseRosterStateManager {
     });
   }
 
-  /// A wrapper around _commitRoster that also sends an event to moxxmpp's event
-  /// bus.
-  Future<void> _commitRoster(
-    String? version,
-    List<String> removed,
-    List<XmppRosterItem> modified,
-    List<XmppRosterItem> added,
-  ) async {
-    _sendEvent(RosterUpdatedEvent(removed, modified, added));
-
-    await commitRoster(version, removed, modified, added);
-  }
-
-  /// Loads the cached roster data into memory, if that has not already happened.
-  /// NOTE: Must be called from within the _lock critical section.
   Future<void> _loadRosterCache() async {
-    if (_currentRoster == null) {
-      final result = await loadRosterCache();
-
-      // Take a copy: a cache loader may hand back immutable or shared
-      // storage (TestingRosterStateManager returns the list it was
-      // constructed with, e.g. `const []`), while every later roster
-      // mutation — add, update, remove — edits this list in place.
-      _currentRoster = List<XmppRosterItem>.of(result.roster);
-      _currentVersion = result.version;
-    }
+    if (_currentRoster != null) return;
+    final result = await loadRosterCache();
+    _currentRoster = {for (final item in result.roster) item.jid: item};
+    _currentVersion = result.version;
   }
 
-  /// Processes only single XmppRosterItem [item].
-  /// NOTE: Requires to be called from within the _lock critical section.
-  _RosterProcessTriple _handleRosterItem(XmppRosterItem item) {
-    if (item.subscription == 'remove') {
-      // The item has been removed
-      _currentRoster!.removeWhere((i) => i.jid == item.jid);
-      return _RosterProcessTriple(item.jid, null, null);
+  Future<void> handleRosterPush(RosterPushResult event) =>
+      _apply([event.item], event.ver, complete: false);
+
+  /// A roster query is a full snapshot. A versioned IQ with no query never
+  /// reaches this method, and leaves the cache untouched.
+  Future<void> handleRosterFetch(RosterRequestResult result) =>
+      _apply(result.items, result.ver, complete: true);
+
+  Future<void> _apply(
+    List<XmppRosterItem> items,
+    String? version, {
+    required bool complete,
+  }) => _lock.synchronized(() async {
+    await _loadRosterCache();
+    final current = _currentRoster!;
+    final removed = <String>{};
+    final modified = <XmppRosterItem>[];
+    final added = <XmppRosterItem>[];
+    if (complete) {
+      removed.addAll(current.keys);
     }
-
-    final index = _currentRoster!.indexWhere((i) => i.jid == item.jid);
-    if (index == -1) {
-      // The item does not exist
-      _currentRoster!.add(item);
-      return _RosterProcessTriple(null, null, item);
-    } else if (_currentRoster![index] != item) {
-      // The item is updated
-      _currentRoster![index] = item;
-      return _RosterProcessTriple(null, item, null);
-    }
-
-    // Item has not been modified or added
-    return const _RosterProcessTriple(null, null, null);
-  }
-
-  /// Handles a roster push from the RosterManager.
-  Future<void> handleRosterPush(RosterPushResult event) async {
-    await _lock.synchronized(() async {
-      await _loadRosterCache();
-
-      _currentVersion = event.ver;
-      final result = _handleRosterItem(event.item);
-
-      if (result.removed != null) {
-        return _commitRoster(_currentVersion, [result.removed!], [], []);
-      } else if (result.modified != null) {
-        return _commitRoster(_currentVersion, [], [result.modified!], []);
-      } else if (result.added != null) {
-        return _commitRoster(_currentVersion, [], [], [result.added!]);
+    for (final item in items) {
+      if (item.subscription == 'remove') {
+        removed.add(item.jid);
+        continue;
       }
-    });
-  }
-
-  /// Handles the result from a roster fetch.
-  Future<void> handleRosterFetch(RosterRequestResult result) async {
-    await _lock.synchronized(() async {
-      final removed = List<String>.empty(growable: true);
-      final modified = List<XmppRosterItem>.empty(growable: true);
-      final added = List<XmppRosterItem>.empty(growable: true);
-
-      await _loadRosterCache();
-
-      _currentVersion = result.ver;
-      for (final item in result.items) {
-        final result = _handleRosterItem(item);
-
-        if (result.removed != null) removed.add(result.removed!);
-        if (result.modified != null) modified.add(result.modified!);
-        if (result.added != null) added.add(result.added!);
+      removed.remove(item.jid);
+      final old = current[item.jid];
+      if (old == null) {
+        added.add(item);
+      } else if (old != item) {
+        modified.add(item);
       }
-
-      await _commitRoster(_currentVersion, removed, modified, added);
-    });
-  }
+    }
+    final changed =
+        removed.isNotEmpty || modified.isNotEmpty || added.isNotEmpty;
+    if (!complete && !changed && version == _currentVersion) return;
+    final deletions = removed.toList();
+    // A failed write must leave the previous version available for retry.
+    await commitRoster(version, deletions, modified, added);
+    for (final jid in deletions) {
+      current.remove(jid);
+    }
+    for (final item in modified.followedBy(added)) {
+      current[item.jid] = item;
+    }
+    _currentVersion = version;
+    if (changed || complete) {
+      _sendEvent(RosterUpdatedEvent(deletions, modified, added));
+    }
+  });
 
   @visibleForTesting
-  List<XmppRosterItem> getRosterItems() => _currentRoster!;
+  List<XmppRosterItem> getRosterItems() => _currentRoster!.values.toList();
 }
 
 @visibleForTesting

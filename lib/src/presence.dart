@@ -232,20 +232,23 @@ class PresenceManager extends XmppManagerBase {
     switch (type) {
       case 'subscribe':
       case 'subscribed':
-        {
-          if (presence.from == null) return state..done = true;
-          attrs.sendEvent(
-            SubscriptionRequestReceivedEvent(
-              from: JID.fromString(presence.from!),
-            ),
-          );
-          return state..done = true;
-        }
       case 'unsubscribe':
       case 'unsubscribed':
+        final from = presence.from;
+        if (from == null || from.isEmpty) return state..done = true;
+        final jid = JID.fromString(from);
+        attrs.sendEvent(
+          type == 'subscribe'
+              ? SubscriptionRequestReceivedEvent(from: jid)
+              : SubscriptionChangedEvent(
+                  from: jid,
+                  change: SubscriptionChange.values.byName(type!),
+                ),
+        );
+        return state..done = true;
       case 'probe':
       case 'error':
-        // Subscription teardown / probes / errors are not availability updates.
+        // Probes and errors are not availability updates.
         return state..done = true;
       default:
         break;

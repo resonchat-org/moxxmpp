@@ -175,6 +175,16 @@ class XmppConnection {
   /// Completers for certain actions
   // ignore: use_late_for_private_fields_and_variables
   Completer<Result<bool, XmppError>>? _connectionCompleter;
+  int _generation = 0;
+  Completer<void>? _networkWait;
+
+  void _invalidateAttempt() {
+    _generation++;
+    _networkWait?.complete();
+    _networkWait = null;
+    _connectionCompleter?.complete(Result(ConnectionCancelledError()));
+    _connectionCompleter = null;
+  }
 
   /// The handler for dealing with stream feature negotiations.
   final NegotiationsHandler _negotiationsHandler;
@@ -461,6 +471,7 @@ class XmppConnection {
   }
 
   Future<void> _sendStanzaImpl(StanzaQueueEntry entry) async {
+    final generation = _generation;
     final details = entry.details;
     var newStanza = details.stanza;
 
@@ -515,7 +526,7 @@ class XmppConnection {
 
     // Device discovery or encryption can outlive the connection. Do not
     // register a waiter or count an unsent stanza as sent.
-    if (!data.cancel && !await _canSendData()) {
+    if (!data.cancel && (!await _canSendData() || generation != _generation)) {
       data
         ..cancel = true
         ..cancelReason = StateError('Connection closed before send');
@@ -875,6 +886,7 @@ class XmppConnection {
 
   /// Attempt to gracefully close the session
   Future<void> disconnect() async {
+    _invalidateAttempt();
     await _disconnect(state: XmppConnectionState.notConnected);
   }
 
@@ -913,22 +925,26 @@ class XmppConnection {
     bool waitUntilLogin = false,
     bool enableReconnectOnSuccess = true,
   }) async {
+    _invalidateAttempt();
+    final generation = _generation;
+    final login = waitUntilLogin ? Completer<Result<bool, XmppError>>() : null;
+    _connectionCompleter = login;
+    Result<bool, XmppError> cancelled() => Result(ConnectionCancelledError());
+
     // Kill a possibly existing connection
     _socket.close();
 
     await _reconnectionPolicy.reset();
+    if (generation != _generation) return cancelled();
     _enableReconnectOnSuccess = enableReconnectOnSuccess;
     if (shouldReconnect) {
       await _reconnectionPolicy.setShouldReconnect(true);
     } else {
       await _reconnectionPolicy.setShouldReconnect(false);
     }
+    if (generation != _generation) return cancelled();
     await _sendEvent(ConnectingEvent());
-
-    if (waitUntilLogin) {
-      _log.finest('Setting up completer for awaiting completed login');
-      _connectionCompleter = Completer();
-    }
+    if (generation != _generation) return cancelled();
 
     // Reset the resource. If we use stream resumption from XEP-0198, then the
     // manager will set it on successful resumption.
@@ -937,7 +953,13 @@ class XmppConnection {
     // If requested, wait until we have a network connection
     if (waitForConnection) {
       _log.info('Waiting for okay from connectivityManager');
-      await _connectivityManager.waitForConnection();
+      final interrupt = _networkWait = Completer<void>();
+      await Future.any([
+        _connectivityManager.waitForConnection(),
+        interrupt.future,
+      ]);
+      if (generation != _generation) return cancelled();
+      _networkWait = null;
       _log.info('Got okay from connectivityManager');
     }
 
@@ -970,21 +992,24 @@ class XmppConnection {
       host: host,
       port: port,
     );
+    if (generation != _generation) return cancelled();
     if (!result) {
       await handleError(NoConnectionPossibleError());
 
       return Result(NoConnectionPossibleError());
     } else {
       await _reconnectionPolicy.onSuccess();
+      if (generation != _generation) return cancelled();
       _log.fine('Preparing the internal state for a connection attempt');
       _negotiationsHandler.reset();
       await _setConnectionState(XmppConnectionState.connecting);
+      if (generation != _generation) return cancelled();
       _updateRoutingState(RoutingState.negotiating);
       _isAuthenticated = false;
       _negotiationsHandler.sendStreamHeader();
 
-      if (waitUntilLogin) {
-        return _connectionCompleter!.future;
+      if (login != null) {
+        return login.future;
       } else {
         return const Result(true);
       }

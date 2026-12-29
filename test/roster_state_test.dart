@@ -2,7 +2,42 @@ import 'package:test/test.dart';
 
 import 'package:moxxmpp/moxxmpp.dart';
 
+class _FailOnceStore extends TestingRosterStateManager {
+  _FailOnceStore() : super('old', []);
+  bool fail = true;
+
+  @override
+  Future<void> commitRoster(
+    String? version,
+    List<String> removed,
+    List<XmppRosterItem> modified,
+    List<XmppRosterItem> added,
+  ) async {
+    if (fail) {
+      fail = false;
+      throw StateError('write failed');
+    }
+  }
+}
+
 void main() {
+  test('a failed push can be retried without advancing the cache', () async {
+    final events = <XmppEvent>[];
+    final store = _FailOnceStore()..register(events.add);
+    const item = XmppRosterItem(jid: 'user@example.org', subscription: 'to');
+    final push = RosterPushResult(item, 'new');
+
+    await expectLater(store.handleRosterPush(push), throwsStateError);
+    expect(await store.getRosterVersion(), 'old');
+    expect(store.getRosterItems(), isEmpty);
+    expect(events, isEmpty);
+
+    await store.handleRosterPush(push);
+    expect(await store.getRosterVersion(), 'new');
+    expect(store.getRosterItems(), [item]);
+    expect(events, hasLength(1));
+  });
+
   test('Test receiving a roster push', () async {
     final rs = TestingRosterStateManager(null, [])..register((_) {});
 
@@ -58,20 +93,7 @@ void main() {
       ),
     );
 
-    expect(
-      rs.getRosterItems().indexWhere(
-            (item) => item.jid == 'testuser2@server2.example',
-          ) ==
-          -1,
-      true,
-    );
-    expect(
-      rs.getRosterItems().indexWhere(
-            (item) => item.jid == 'testuser@server.example',
-          ) !=
-          1,
-      true,
-    );
+    expect(rs.getRosterItems().single.jid, 'testuser@server.example');
     expect(rs.loadCount, 1);
     expect(rs.getRosterItems().length, 1);
   });

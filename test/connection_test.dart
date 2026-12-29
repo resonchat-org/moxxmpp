@@ -5,6 +5,16 @@ import 'package:test/test.dart';
 import 'package:moxxmpp/moxxmpp.dart';
 import 'helpers/xmpp.dart';
 
+class _Offline extends AlwaysConnectedConnectivityManager {
+  final waiting = Completer<void>();
+  final online = Completer<void>();
+  @override
+  Future<void> waitForConnection() {
+    waiting.complete();
+    return online.future;
+  }
+}
+
 class _Dial extends StubTCPSocket {
   _Dial() : super([]);
   final endpoints = <(String?, int?)>[];
@@ -41,6 +51,25 @@ void main() {
     ClientToServerNegotiator(),
     socket,
   )..connectionSettings = settings;
+
+  test('disconnect cancels login before connectivity returns', () async {
+    final network = _Offline();
+    final socket = _Dial();
+    final conn = XmppConnection(
+      TestingReconnectionPolicy(),
+      network,
+      ClientToServerNegotiator(),
+      socket,
+    )..connectionSettings = settings;
+    final login = conn.connect(waitForConnection: true, waitUntilLogin: true);
+    await network.waiting.future;
+    await conn.disconnect();
+    final result = await login.timeout(const Duration(seconds: 1));
+    expect(result.isType<ConnectionCancelledError>(), isTrue);
+    network.online.complete();
+    await pumpEventQueue();
+    expect(socket.endpoints, isEmpty);
+  });
 
   test('a resource conflict retries once with server assignment', () async {
     final socket = StubTCPSocket([

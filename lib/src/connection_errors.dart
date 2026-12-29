@@ -4,6 +4,12 @@ import 'package:moxxmpp/src/negotiators/negotiator.dart';
 /// The reason a call to `XmppConnection.connect` failed.
 abstract class XmppConnectionError extends XmppError {}
 
+/// An explicit disconnect or a newer connection superseded this attempt.
+class ConnectionCancelledError extends XmppConnectionError {
+  @override
+  bool isRecoverable() => false;
+}
+
 /// Returned by `XmppConnection.connect` when a negotiator returned an unrecoverable
 /// error. Only returned when waitUntilLogin is true.
 class NegotiatorReturnedError extends XmppConnectionError {

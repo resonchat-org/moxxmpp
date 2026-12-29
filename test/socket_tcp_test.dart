@@ -12,6 +12,10 @@ import 'package:moxxmpp/socket_tcp.dart';
 class _Socket extends Stream<Uint8List> implements SecureSocket {
   final input = StreamController<Uint8List>();
   final output = Completer<void>();
+  bool destroyed = false;
+
+  @override
+  void destroy() => destroyed = true;
 
   @override
   StreamSubscription<Uint8List> listen(
@@ -54,6 +58,28 @@ void main() {
     addTearDown(sub.cancel);
     addTearDown(tcp.destroy);
     await tcp.connect('example.org');
+  });
+
+  test('close invalidates a pending dial and rejects further writes', () async {
+    final pending = Completer<Socket>();
+    final wrapper = TCPSocketWrapper(
+      false,
+      connectSocket: (_, _, {timeout}) => pending.future,
+    );
+    final connecting = wrapper.connect(
+      'example.org',
+      host: 'example.org',
+      port: 5222,
+    );
+    wrapper.close();
+    final late = _Socket();
+    pending.complete(late);
+    expect(await connecting, isFalse);
+    expect(late.destroyed, isTrue);
+    expect(late.input.hasListener, isFalse);
+    expect(wrapper.write('late'), isFalse);
+    tcp.close();
+    expect(tcp.write('closed'), isFalse);
   });
 
   test('TCP chunks can split UTF-8 anywhere in a stanza', () async {
