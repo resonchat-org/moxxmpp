@@ -16,32 +16,13 @@ enum ChatMarker {
   displayed,
   acknowledged;
 
-  factory ChatMarker.fromName(String name) {
-    switch (name) {
-      case 'received':
-        return ChatMarker.received;
-      case 'displayed':
-        return ChatMarker.displayed;
-      case 'acknowledged':
-        return ChatMarker.acknowledged;
-    }
+  factory ChatMarker.fromName(String name) =>
+      _parse(name) ?? (throw Exception('Invalid chat marker $name'));
 
-    throw Exception('Invalid chat marker $name');
-  }
+  static ChatMarker? _parse(String name) =>
+      values.where((marker) => marker.name == name).firstOrNull;
 
-  XMLNode toXML() {
-    String tag;
-    switch (this) {
-      case ChatMarker.received:
-        tag = 'received';
-      case ChatMarker.displayed:
-        tag = 'displayed';
-      case ChatMarker.acknowledged:
-        tag = 'acknowledged';
-    }
-
-    return XMLNode.xmlns(tag: tag, xmlns: chatMarkersXmlns);
-  }
+  XMLNode toXML() => XMLNode.xmlns(tag: name, xmlns: chatMarkersXmlns);
 }
 
 class MarkableData implements StanzaHandlerExtension {
@@ -67,9 +48,8 @@ class ChatMarkerData implements StanzaHandlerExtension {
   final String id;
 
   XMLNode toXML() {
-    final tag = marker.toXML();
     return XMLNode.xmlns(
-      tag: tag.tag,
+      tag: marker.name,
       xmlns: chatMarkersXmlns,
       attributes: {'id': id},
     );
@@ -100,6 +80,7 @@ class ChatMarkerManager extends XmppManagerBase {
     Stanza message,
     StanzaHandlerData state,
   ) async {
+    if (message.type == 'error') return state;
     final element = message.firstTagByXmlns(chatMarkersXmlns)!;
 
     // Handle the <markable /> explicitly
@@ -107,18 +88,20 @@ class ChatMarkerManager extends XmppManagerBase {
       return state..extensions.set(const MarkableData(true));
     }
 
-    try {
-      getAttributes().sendEvent(
-        ChatMarkerEvent(
-          JID.fromString(message.from!),
-          ChatMarker.fromName(element.tag),
-          element.attributes['id']! as String,
-        ),
-      );
-    } catch (_) {
-      logger.warning("Unknown message marker '${element.tag}' found.");
+    final from = message.from;
+    final id = element.attributes['id'];
+    if (from == null || from.isEmpty || id is! String || id.isEmpty) {
+      return state;
     }
-
+    final marker = ChatMarker._parse(element.tag);
+    if (marker == null) return state;
+    getAttributes().sendEvent(
+      ChatMarkerEvent(JID.fromString(from), marker, id),
+    );
+    if (message.firstTag('body') != null ||
+        message.firstTag('received', xmlns: deliveryXmlns) != null) {
+      return state;
+    }
     return state..done = true;
   }
 

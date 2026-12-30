@@ -1,15 +1,12 @@
 import 'package:collection/collection.dart';
 import 'package:meta/meta.dart';
 
-import 'package:moxxmpp/src/events.dart';
-import 'package:moxxmpp/src/jid.dart';
 import 'package:moxxmpp/src/managers/base.dart';
 import 'package:moxxmpp/src/managers/namespaces.dart';
 import 'package:moxxmpp/src/namespaces.dart';
 import 'package:moxxmpp/src/stanza.dart';
 import 'package:moxxmpp/src/stringxml.dart';
 import 'package:moxxmpp/src/util/result.dart';
-import 'package:moxxmpp/src/xeps/xep_0030/errors.dart';
 import 'package:moxxmpp/src/xeps/xep_0030/types.dart';
 import 'package:moxxmpp/src/xeps/xep_0030/xep_0030.dart';
 import 'package:moxxmpp/src/xeps/xep_0363/errors.dart';
@@ -43,25 +40,12 @@ Map<String, String> prepareHeaders(Map<String, String> headers) {
 class HttpFileUploadManager extends XmppManagerBase {
   HttpFileUploadManager() : super(httpFileUploadManager);
 
-  /// The entity that we will request file uploads from, if discovered.
-  JID? _entityJid;
-
-  /// The maximum file upload file size, if advertised and discovered.
-  int? _maxUploadSize;
-
-  /// Flag, if we every tried to discover the upload entity.
-  bool _gotSupported = false;
-
-  /// Flag, if we can use HTTP File Upload
-  bool _supported = false;
-
   /// Returns whether the entity provided an identity that tells us that we can ask it
   /// for an HTTP upload slot.
   bool _containsFileUploadIdentity(DiscoInfo info) {
-    return info.identities.firstWhereOrNull(
-          (Identity id) => id.category == 'store' && id.type == 'file',
-        ) !=
-        null;
+    return info.identities.any(
+      (id) => id.category == 'store' && id.type == 'file',
+    );
   }
 
   /// Extract the maximum filesize in octets from the disco response. Returns null
@@ -70,7 +54,9 @@ class HttpFileUploadManager extends XmppManagerBase {
     for (final form in info.extendedInfo) {
       for (final field in form.fields) {
         if (field.varAttr == 'max-file-size') {
-          return int.parse(field.values.first);
+          final value = field.values.firstOrNull;
+          final size = value == null ? null : int.tryParse(value);
+          if (size != null && size >= 0) return size;
         }
       }
     }
@@ -78,70 +64,38 @@ class HttpFileUploadManager extends XmppManagerBase {
     return null;
   }
 
-  @override
-  Future<void> onXmppEvent(XmppEvent event) async {
-    if (event is StreamNegotiationsDoneEvent) {
-      final newStream = await isNewStream();
-      if (newStream) {
-        _gotSupported = false;
-        _supported = false;
-        _entityJid = null;
-        _maxUploadSize = null;
-      }
-    }
+  // Discovery owns the stream cache. An explicit refresh may remove or
+  // replace a previously advertised upload service.
+  Future<DiscoInfo?> _service() async {
+    final disco = getAttributes().getManagerById<DiscoManager>(discoManager)!;
+    DiscoInfo? find() => disco.serverItems.values.firstWhereOrNull(
+      (info) =>
+          info.jid != null &&
+          _containsFileUploadIdentity(info) &&
+          info.features.contains(httpFileUploadXmlns),
+    );
+    final known = find();
+    if (known != null) return known;
+    await disco.ensureDiscoSweep();
+    return find();
   }
 
   @override
-  Future<bool> isSupported() async {
-    if (_gotSupported) return _supported;
-
-    final result = await getAttributes()
-        .getManagerById<DiscoManager>(discoManager)!
-        .performDiscoSweep();
-    if (result.isType<DiscoError>()) {
-      _gotSupported = false;
-      _supported = false;
-      return false;
-    }
-
-    final infos = result.get<List<DiscoInfo>>();
-    _gotSupported = true;
-    for (final info in infos) {
-      if (_containsFileUploadIdentity(info) &&
-          info.features.contains(httpFileUploadXmlns)) {
-        logger.info('Discovered HTTP File Upload for ${info.jid}');
-
-        _entityJid = info.jid;
-        _maxUploadSize = _getMaxFileSize(info);
-        _supported = true;
-        break;
-      }
-    }
-
-    return _supported;
-  }
+  Future<bool> isSupported() async => await _service() != null;
 
   /// Request a slot to upload a file to. [filename] is the file's name and [filesize] is
   /// the file's size in octets. [contentType] is optional and refers to the file's
   /// Mime type.
-  /// Returns an [HttpFileUploadSlot] if the request was successful; null otherwise.
+  /// Returns an [HttpFileUploadSlot] or an [HttpFileUploadError].
   Future<Result<HttpFileUploadSlot, HttpFileUploadError>> requestUploadSlot(
     String filename,
     int filesize, {
     String? contentType,
   }) async {
-    if (!(await isSupported())) {
-      return Result(NoEntityKnownError());
-    }
-
-    if (_entityJid == null) {
-      logger.warning(
-        'Attempted to request HTTP File Upload slot but no entity is known to send this request to.',
-      );
-      return Result(NoEntityKnownError());
-    }
-
-    if (_maxUploadSize != null && filesize > _maxUploadSize!) {
+    final service = await _service();
+    if (service == null) return Result(NoEntityKnownError());
+    final limit = _getMaxFileSize(service);
+    if (limit != null && filesize > limit) {
       logger.warning(
         'Attempted to request HTTP File Upload slot for a file that exceeds the filesize limit',
       );
@@ -149,10 +103,10 @@ class HttpFileUploadManager extends XmppManagerBase {
     }
 
     final attrs = getAttributes();
-    final response = (await attrs.sendStanza(
+    final response = await attrs.sendStanza(
       StanzaDetails(
         Stanza.iq(
-          to: _entityJid.toString(),
+          to: service.jid.toString(),
           type: 'get',
           children: [
             XMLNode.xmlns(
@@ -167,23 +121,34 @@ class HttpFileUploadManager extends XmppManagerBase {
           ],
         ),
       ),
-    ))!;
-
-    if (response.attributes['type']! != 'result') {
-      logger.severe('Failed to request HTTP File Upload slot.');
-      // TODO(Unknown): Be more precise
-      return Result(UnknownHttpFileUploadError());
-    }
-
-    final slot = response.firstTag('slot', xmlns: httpFileUploadXmlns)!;
-    final putUrl = slot.firstTag('put')!.attributes['url']! as String;
-    final getUrl = slot.firstTag('get')!.attributes['url']! as String;
-    final headers = Map<String, String>.fromEntries(
-      slot.findTags('header').map((tag) {
-        return MapEntry(tag.attributes['name']! as String, tag.innerText());
-      }),
     );
 
+    if (response == null || response.attributes['type'] != 'result') {
+      return Result(UnknownHttpFileUploadError());
+    }
+    final slot = response.firstTag('slot', xmlns: httpFileUploadXmlns);
+    final put = slot?.firstTag('put');
+    final putUrl = put?.attributes['url'];
+    final getUrl = slot?.firstTag('get')?.attributes['url'];
+    bool validUrl(String value) {
+      final uri = Uri.tryParse(value);
+      return uri != null &&
+          uri.host.isNotEmpty &&
+          (uri.scheme == 'https' || uri.scheme == 'http');
+    }
+
+    if (put == null ||
+        putUrl is! String ||
+        getUrl is! String ||
+        !validUrl(putUrl) ||
+        !validUrl(getUrl)) {
+      return Result(UnknownHttpFileUploadError());
+    }
+    final headers = <String, String>{};
+    for (final header in put.findTags('header')) {
+      final name = header.attributes['name'];
+      if (name is String) headers[name] = header.innerText();
+    }
     return Result(HttpFileUploadSlot(putUrl, getUrl, prepareHeaders(headers)));
   }
 }

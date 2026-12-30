@@ -112,7 +112,10 @@ class MessageEvent extends XmppEvent {
 
 /// Triggered when a client responds to our delivery receipt request
 class DeliveryReceiptReceivedEvent extends XmppEvent {
-  DeliveryReceiptReceivedEvent({required this.from, required this.id});
+  DeliveryReceiptReceivedEvent({required this.from, required this.id, this.to});
+
+  /// Original addressee of a receipt mirrored by carbons or the archive.
+  final JID? to;
   final JID from;
   final String id;
 }

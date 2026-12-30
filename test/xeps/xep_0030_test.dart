@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:test/test.dart';
 
 import 'package:moxxmpp/moxxmpp.dart';
@@ -8,6 +10,115 @@ import '../helpers/xmpp.dart';
 
 void main() {
   initLogger();
+
+  test('concurrent sweeps query and publish each service once', () async {
+    final disco = DiscoManager([]);
+    var requests = 0;
+    final holder = TestingManagerHolder(
+      sendStanza: (details) async {
+        requests++;
+        final items =
+            details.stanza.firstTag('query')!.attributes['xmlns'] ==
+            discoItemsXmlns;
+        return XMLNode.fromString(
+          items
+              ? "<iq type='result'><query xmlns='$discoItemsXmlns'><item jid='upload.example.org'/><item jid='upload.example.org'/></query></iq>"
+              : "<iq type='result'><query xmlns='$discoInfoXmlns'/></iq>",
+        );
+      },
+    );
+    await holder.register([disco]);
+    final results = await Future.wait([
+      disco.performDiscoSweep(),
+      disco.performDiscoSweep(),
+    ]);
+    for (final result in results) {
+      expect(result.get<List<DiscoInfo>>(), hasLength(2));
+    }
+    await disco.ensureDiscoSweep();
+    expect(requests, 3);
+    expect(holder.sentEvents.whereType<ServerItemDiscoEvent>(), hasLength(2));
+  });
+
+  for (final items in [true, false]) {
+    test(
+      'failed discovery releases concurrent waiters and allows retry, items=$items',
+      () async {
+        final disco = DiscoManager([]);
+        final first = Completer<XMLNode?>();
+        var requests = 0;
+        final holder = TestingManagerHolder(
+          sendStanza: (details) async {
+            if (++requests == 1) return first.future;
+            return XMLNode.fromString(
+              "<iq type='result'><query xmlns='${items ? discoItemsXmlns : discoInfoXmlns}'/></iq>",
+            );
+          },
+        );
+        await holder.register([disco]);
+        final jid = JID.fromString('example.org');
+        Future<bool> query() async => items
+            ? (await disco.discoItemsQuery(jid)).isType<List<DiscoItem>>()
+            : (await disco.discoInfoQuery(jid)).isType<DiscoInfo>();
+        final group = Future.wait([query(), query()]);
+        await pumpEventQueue();
+        expect(requests, 1);
+        if (items) {
+          first.complete(null);
+        } else {
+          first.completeError(StateError('disconnected'));
+        }
+        expect(await group, [false, false]);
+        expect(await query(), isTrue);
+        expect(requests, 2);
+      },
+    );
+  }
+
+  test('an uncached room query cannot escape its stream', () async {
+    final disco = DiscoManager([]);
+    final reply = Completer<XMLNode?>();
+    final holder = TestingManagerHolder(sendStanza: (_) => reply.future);
+    await holder.register([disco]);
+    final result = disco.discoInfoQuery(
+      JID.fromString('room@example.org'),
+      shouldCache: false,
+    );
+    await disco.onXmppEvent(StreamNegotiationsDoneEvent(false));
+    reply.complete(
+      XMLNode.fromString(
+        "<iq type='result'><query xmlns='$discoInfoXmlns'/></iq>",
+      ),
+    );
+    expect((await result).isType<DiscoError>(), isTrue);
+  });
+
+  test('late service discovery cannot fill the next stream cache', () async {
+    final disco = DiscoManager([]);
+    final first = Completer<XMLNode?>();
+    var calls = 0;
+    final holder = TestingManagerHolder(
+      sendStanza: (_) async {
+        if (++calls == 1) return first.future;
+        return XMLNode.fromString(
+          "<iq type='result'><query xmlns='$discoInfoXmlns'/></iq>",
+        );
+      },
+    );
+    await holder.register([disco]);
+    final pending = disco.performDiscoSweep();
+    await pumpEventQueue();
+    await disco.onXmppEvent(StreamNegotiationsDoneEvent(false));
+    first.complete(
+      XMLNode.fromString(
+        "<iq type='result'><query xmlns='$discoInfoXmlns'/></iq>",
+      ),
+    );
+    expect((await pending).isType<DiscoError>(), isTrue);
+    expect(disco.serverItems, isEmpty);
+    await disco.discoInfoQuery(JID.fromString('example.org'));
+    expect(calls, 2);
+  });
 
   test('Test having multiple disco requests for the same JID', () async {
     final fakeSocket = StubTCPSocket([

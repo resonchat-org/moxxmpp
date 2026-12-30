@@ -49,13 +49,14 @@ class DiscoManager extends XmppManagerBase {
   /// (Conversations `DiscoManager.getServerItems`).
   final Map<JID, DiscoInfo> _serverItems = {};
 
-  /// The tracker for tracking disco#info queries that are in flight.
-  final WaitForTracker<DiscoCacheKey, Result<StanzaError, DiscoInfo>>
-  _discoInfoTracker = WaitForTracker();
-
-  /// The tracker for tracking disco#info queries that are in flight.
-  final WaitForTracker<DiscoCacheKey, Result<StanzaError, List<DiscoItem>>>
-  _discoItemsTracker = WaitForTracker();
+  // Replace the trackers on a fresh stream. A late response from the
+  // previous stream must never complete a newer query for the same JID.
+  var _discoInfoTracker =
+      WaitForTracker<DiscoCacheKey, Result<StanzaError, DiscoInfo>>();
+  var _discoItemsTracker =
+      WaitForTracker<DiscoCacheKey, Result<StanzaError, List<DiscoItem>>>();
+  Future<Result<DiscoError, List<DiscoInfo>>>? _sweep;
+  bool _complete = false;
 
   /// Cache lock
   final Lock _cacheLock = Lock();
@@ -130,19 +131,16 @@ class DiscoManager extends XmppManagerBase {
     if (event is StreamNegotiationsDoneEvent) {
       if (event.resumed) return;
 
-      // Cancel all waiting requests
-      await _discoInfoTracker.resolveAll(
-        Result<DiscoError, DiscoInfo>(UnknownDiscoError()),
-      );
-      await _discoItemsTracker.resolveAll(
-        Result<DiscoError, List<DiscoItem>>(UnknownDiscoError()),
-      );
-
-      await _cacheLock.synchronized(() async {
-        // Clear the cache
-        _discoInfoCache.clear();
-        _serverItems.clear();
-      });
+      final infos = _discoInfoTracker;
+      final items = _discoItemsTracker;
+      _discoInfoTracker = WaitForTracker();
+      _discoItemsTracker = WaitForTracker();
+      _sweep = null;
+      _complete = false;
+      _discoInfoCache.clear();
+      _serverItems.clear();
+      await infos.resolveAll(Result(UnknownDiscoError()));
+      await items.resolveAll(Result(UnknownDiscoError()));
     }
   }
 
@@ -244,18 +242,16 @@ class DiscoManager extends XmppManagerBase {
     return state;
   }
 
-  Future<void> _exitDiscoInfoCriticalSection(
-    DiscoCacheKey key,
-    Result<StanzaError, DiscoInfo> result,
+  // Resolve every waiter even on transport exceptions or malformed XML.
+  Future<Result<StanzaError, T>> _query<T>(
+    Future<Result<StanzaError, T>> Function() request,
   ) async {
-    await _cacheLock.synchronized(() async {
-      // Add to cache if it is a result
-      if (result.isType<DiscoInfo>()) {
-        _discoInfoCache[key] = result.get<DiscoInfo>();
-      }
-    });
-
-    await _discoInfoTracker.resolve(key, result);
+    try {
+      return await request();
+    } catch (error) {
+      logger.warning('Discovery request failed', error);
+      return Result(UnknownDiscoError());
+    }
   }
 
   /// Send a disco#info query to [entity]. If [node] is specified, then the disco#info
@@ -272,7 +268,15 @@ class DiscoManager extends XmppManagerBase {
     bool shouldEncrypt = false,
     bool shouldCache = true,
   }) async {
-    if (!shouldCache) return _requestDiscoInfo(entity, node, shouldEncrypt);
+    final tracker = _discoInfoTracker;
+    Future<Result<StanzaError, DiscoInfo>> request() =>
+        _query(() => _requestDiscoInfo(entity, node, shouldEncrypt));
+    if (!shouldCache) {
+      final result = await request();
+      return tracker == _discoInfoTracker
+          ? result
+          : Result(UnknownDiscoError());
+    }
     DiscoInfo? info;
     final cacheKey = DiscoCacheKey(entity, node);
     final ecm = getAttributes().getManagerById<EntityCapabilitiesManager>(
@@ -294,11 +298,13 @@ class DiscoManager extends XmppManagerBase {
                 }
               }
 
-              return _discoInfoTracker.waitFor(cacheKey);
+              if (tracker != _discoInfoTracker) return null;
+              return tracker.waitFor(cacheKey);
             }
           },
         );
 
+    if (tracker != _discoInfoTracker) return Result(UnknownDiscoError());
     if (info != null) {
       return Result<DiscoError, DiscoInfo>(info);
     } else {
@@ -308,8 +314,12 @@ class DiscoManager extends XmppManagerBase {
       }
     }
 
-    final result = await _requestDiscoInfo(entity, node, shouldEncrypt);
-    await _exitDiscoInfoCriticalSection(cacheKey, result);
+    final result = await request();
+    if (tracker != _discoInfoTracker) return Result(UnknownDiscoError());
+    if (result.isType<DiscoInfo>()) {
+      _discoInfoCache[cacheKey] = result.get<DiscoInfo>();
+    }
+    await tracker.resolve(cacheKey, result);
     return result;
   }
 
@@ -330,7 +340,7 @@ class DiscoManager extends XmppManagerBase {
       return Result<StanzaError, DiscoInfo>(StanzaError.fromXMLNode(stanza!));
     }
 
-    final query = stanza?.firstTag('query');
+    final query = stanza?.firstTag('query', xmlns: discoInfoXmlns);
     if (query == null) {
       return Result<DiscoError, DiscoInfo>(InvalidResponseDiscoError());
     }
@@ -345,101 +355,99 @@ class DiscoManager extends XmppManagerBase {
     bool shouldEncrypt = false,
   }) async {
     final key = DiscoCacheKey(entity, node);
-    final future = await _discoItemsTracker.waitFor(key);
-    if (future != null) {
-      return future;
-    }
-
-    final stanza = (await getAttributes().sendStanza(
-      StanzaDetails(
-        buildDiscoItemsQueryStanza(entity, node: node),
-        encrypted: !shouldEncrypt,
-      ),
-    ))!;
-
-    // Error handling
-    if (stanza.attributes['type'] == 'error') {
-      final result = Result<StanzaError, List<DiscoItem>>(
-        StanzaError.fromXMLNode(stanza),
+    final tracker = _discoItemsTracker;
+    final future = await tracker.waitFor(key);
+    if (future != null) return future;
+    if (tracker != _discoItemsTracker) return Result(UnknownDiscoError());
+    final result = await _query<List<DiscoItem>>(() async {
+      final stanza = await getAttributes().sendStanza(
+        StanzaDetails(
+          buildDiscoItemsQueryStanza(entity, node: node),
+          shouldEncrypt: shouldEncrypt,
+        ),
       );
-      await _discoItemsTracker.resolve(key, result);
-      return result;
-    }
+      if (stanza?.attributes['type'] == 'error') {
+        return Result(StanzaError.fromXMLNode(stanza!));
+      }
+      final query = stanza?.firstTag('query', xmlns: discoItemsXmlns);
+      if (query == null) return Result(InvalidResponseDiscoError());
 
-    final query = stanza.firstTag('query');
-    if (query == null) {
-      final result = Result<DiscoError, List<DiscoItem>>(
-        InvalidResponseDiscoError(),
-      );
-      await _discoItemsTracker.resolve(key, result);
-      return result;
-    }
+      final items = query
+          .findTags('item')
+          .map(
+            (node) => DiscoItem(
+              jid: JID.fromString(node.attributes['jid']! as String),
+              node: node.attributes['node'] as String?,
+              name: node.attributes['name'] as String?,
+            ),
+          )
+          .toList();
 
-    final items = query
-        .findTags('item')
-        .map(
-          (node) => DiscoItem(
-            jid: JID.fromString(node.attributes['jid']! as String),
-            node: node.attributes['node'] as String?,
-            name: node.attributes['name'] as String?,
-          ),
-        )
-        .toList();
-
-    final result = Result<DiscoError, List<DiscoItem>>(items);
-    await _discoItemsTracker.resolve(key, result);
+      return Result(items);
+    });
+    if (tracker != _discoItemsTracker) return Result(UnknownDiscoError());
+    await tracker.resolve(key, result);
     return result;
   }
 
-  Future<Result<DiscoError, List<DiscoInfo>>> performDiscoSweep() async {
+  /// Reuse a complete service list until a new stream or explicit sweep.
+  Future<Result<DiscoError, List<DiscoInfo>>> ensureDiscoSweep() async {
+    if (_complete) return Result(_serverItems.values.toList());
+    return performDiscoSweep();
+  }
+
+  /// Upload, room creation and channel search share a running discovery.
+  Future<Result<DiscoError, List<DiscoInfo>>> performDiscoSweep() {
+    _complete = false;
+    final stream = _discoInfoTracker;
+    return _sweep ??= _discover(() => stream == _discoInfoTracker).whenComplete(
+      () {
+        if (stream == _discoInfoTracker) _sweep = null;
+      },
+    );
+  }
+
+  Future<Result<DiscoError, List<DiscoInfo>>> _discover(
+    bool Function() current,
+  ) async {
     final attrs = getAttributes();
     final serverJid = attrs.getConnectionSettings().jid.toDomain();
-    final infoResults = List<DiscoInfo>.empty(growable: true);
-    await _cacheLock.synchronized(_serverItems.clear);
     final result = await discoInfoQuery(serverJid);
-    if (result.isType<DiscoInfo>()) {
-      final info = result.get<DiscoInfo>();
-      logger.finest('Discovered supported server features: ${info.features}');
-      infoResults.add(info);
-      final key = info.jid ?? serverJid;
-      await _cacheLock.synchronized(() {
-        _serverItems[key] = info;
-      });
-
-      attrs.sendEvent(ServerItemDiscoEvent(info));
-      attrs.sendEvent(ServerDiscoDoneEvent());
-    } else {
-      logger.warning('Failed to discover server features');
+    if (!current() || !result.isType<DiscoInfo>()) {
       return Result(UnknownDiscoError());
     }
+    final server = result.get<DiscoInfo>();
+    final discovered = <JID, DiscoInfo>{serverJid: server};
+    _serverItems[serverJid] = server;
+    attrs.sendEvent(ServerItemDiscoEvent(server));
+    attrs.sendEvent(ServerDiscoDoneEvent());
 
     final response = await discoItemsQuery(serverJid);
-    if (response.isType<List<DiscoItem>>()) {
-      logger.finest('Discovered disco items form $serverJid');
-
-      // Query all items
-      final items = response.get<List<DiscoItem>>();
-      for (final item in items) {
-        logger.finest('Querying info for ${item.jid}...');
-        final itemInfoResult = await discoInfoQuery(item.jid);
-        if (itemInfoResult.isType<DiscoInfo>()) {
-          final itemInfo = itemInfoResult.get<DiscoInfo>();
-          logger.finest('Received info for ${item.jid}');
-          infoResults.add(itemInfo);
-          final key = itemInfo.jid ?? item.jid;
-          await _cacheLock.synchronized(() {
-            _serverItems[key] = itemInfo;
-          });
-          attrs.sendEvent(ServerItemDiscoEvent(itemInfo));
-        } else {
-          logger.warning('Failed to discover info for ${item.jid}');
-        }
-      }
-    } else {
-      logger.warning('Failed to discover items of $serverJid');
+    if (!current() || !response.isType<List<DiscoItem>>()) {
+      return Result(UnknownDiscoError());
     }
-
-    return Result(infoResults);
+    final visited = <JID>{serverJid};
+    for (final item in response.get<List<DiscoItem>>()) {
+      if (!visited.add(item.jid)) continue;
+      final child = await discoInfoQuery(item.jid);
+      if (!current()) return Result(UnknownDiscoError());
+      if (child.isType<DiscoInfo>()) {
+        final info = child.get<DiscoInfo>();
+        discovered[item.jid] = info;
+        _serverItems[item.jid] = info;
+        attrs.sendEvent(ServerItemDiscoEvent(info));
+      } else if (_serverItems[item.jid] case final cached?) {
+        discovered[item.jid] = cached;
+      }
+    }
+    _serverItems
+      ..clear()
+      ..addAll(discovered);
+    _complete = discovered.length == visited.length;
+    // Keep positive matches available, but do not report missing services
+    // as definitively absent when one of the queries failed.
+    if (!_complete) return Result(UnknownDiscoError());
+    return Result(discovered.values.toList());
   }
 
   /// A wrapper function around discoInfoQuery: Returns true if the entity with JID

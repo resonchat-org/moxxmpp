@@ -81,24 +81,30 @@ class MessageDeliveryReceiptManager extends XmppManagerBase {
     Stanza message,
     StanzaHandlerData state,
   ) async {
-    final received = message.firstTag('received', xmlns: deliveryXmlns)!;
-    // for (final item in message.children) {
-    //   if (!['origin-id', 'stanza-id', 'delay', 'store', 'received']
-    //       .contains(item.tag)) {
-    //     logger.info(
-    //       "Won't handle stanza as delivery receipt because we found an '${item.tag}' element",
-    //     );
-
-    //     return state.copyWith(done: true);
-    //   }
-    // }
-
+    final id = message
+        .firstTag('received', xmlns: deliveryXmlns)
+        ?.attributes['id'];
+    final from = message.from;
+    final to = message.to;
+    if (message.type == 'error' ||
+        from == null ||
+        from.isEmpty ||
+        id is! String ||
+        id.isEmpty) {
+      return state;
+    }
     getAttributes().sendEvent(
       DeliveryReceiptReceivedEvent(
-        from: JID.fromString(message.attributes['from']! as String),
-        id: received.attributes['id']! as String,
+        from: JID.fromString(from),
+        to: to == null || to.isEmpty ? null : JID.fromString(to),
+        id: id,
       ),
     );
+    // A receipt can accompany a reply or a chat marker.
+    if (message.firstTag('body') != null ||
+        message.firstTagByXmlns(chatMarkersXmlns) != null) {
+      return state;
+    }
     return state..done = true;
   }
 
