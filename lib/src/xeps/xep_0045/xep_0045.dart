@@ -23,6 +23,17 @@ import 'package:moxxmpp/src/xeps/xep_0045/invitation.dart';
 import 'package:moxxmpp/src/xeps/xep_0045/status_codes.dart';
 import 'package:moxxmpp/src/xeps/xep_0045/types.dart';
 import 'package:moxxmpp/src/xeps/xep_0359.dart';
+import 'package:moxxmpp/src/xeps/xep_0421.dart';
+
+/// XEP-0045 private traffic uses the occupant's full JID, not a room
+/// broadcast. A roster snapshot is only meaningful for live delivery.
+class MucPrivateMessageData implements StanzaHandlerExtension {
+  const MucPrivateMessageData(this.sender);
+
+  final RoomMember? sender;
+
+  static XMLNode marker() => XMLNode.xmlns(tag: 'x', xmlns: mucUserXmlns);
+}
 
 /// (Room JID, nickname)
 typedef MUCRoomJoin = (JID, String);
@@ -421,6 +432,7 @@ class MUCManager extends XmppManagerBase {
       final show = unavailable
           ? null
           : PresenceShow.parse(presence.firstTag('show')?.innerText());
+      final occupantId = OccupantIdData.parse(presence)?.id;
 
       if (self && !unavailable) {
         if (room.joined) {
@@ -445,6 +457,7 @@ class MUCManager extends XmppManagerBase {
           affiliation,
           role,
           realJid: _realJidOf(item),
+          occupantId: occupantId,
           show: show,
         );
         room.members[from.resource] = selfMember;
@@ -475,6 +488,7 @@ class MUCManager extends XmppManagerBase {
             affiliation,
             role,
             realJid: _realJidOf(item),
+            occupantId: occupantId,
             show: show,
           );
 
@@ -495,6 +509,7 @@ class MUCManager extends XmppManagerBase {
           affiliation,
           role,
           realJid: _realJidOf(item),
+          occupantId: occupantId,
           show: show,
         );
         logger.finest('Got presence from ${from.resource} in $bareFrom');
@@ -555,6 +570,14 @@ class MUCManager extends XmppManagerBase {
     return _cacheLock.synchronized(() {
       logger.finest('Lock aquired for message from ${message.from}');
       final roomState = _mucRoomCache[roomJid];
+      if (message.type == 'chat' && fromJid.isFull() && roomState != null) {
+        state.extensions.set(
+          MucPrivateMessageData(
+            roomState.joined ? roomState.members[fromJid.resource] : null,
+          ),
+        );
+        return state;
+      }
       if (roomState == null) {
         return state;
       }

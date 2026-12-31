@@ -5,7 +5,7 @@
 // another magic number:
 //
 //   stream management (SM ack) ............... streamManagementPriority (9999)
-//   MAM / carbons unwrap ..................... stanzaUnwrapPriority (300)
+//   MAM / carbons unwrap ..................... stanzaUnwrapPriority (301)
 //   blocklist drop (app) ..................... blockedInboundPriority (300)
 //   delayed delivery / PQ decrypt ............ delayedDeliveryPriority /
 //                                              pqDecryptPriority (200)
@@ -27,11 +27,11 @@
 const int streamManagementPriority = 9999;
 
 /// Unwrap XEP-0313 MAM `<result/>` / XEP-0280 carbons before decryption.
-const int stanzaUnwrapPriority = 300;
+const int stanzaUnwrapPriority = 301;
 
 /// Drop messages from blocked JIDs before any decrypt (app-side pre-handler).
 ///
-/// Same numeric band as [stanzaUnwrapPriority]; registration order decides ties.
+/// Must see the inner sender even if the handler sort is unstable.
 const int blockedInboundPriority = 300;
 
 /// XEP-0203 delayed delivery: parse `<delay/>` early on inbound messages.

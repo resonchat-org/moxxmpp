@@ -11,6 +11,7 @@ import 'package:moxxmpp/src/stanza.dart';
 import 'package:moxxmpp/src/stringxml.dart';
 import 'package:moxxmpp/src/util/typed_map.dart';
 import 'package:moxxmpp/src/xeps/xep_0066.dart';
+import 'package:moxxmpp/src/xeps/xep_0313.dart';
 import 'package:moxxmpp/src/xeps/xep_0447.dart';
 import 'package:moxxmpp/src/xeps/xep_0449.dart';
 
@@ -94,7 +95,9 @@ class MessageManager extends XmppManagerBase {
       }
     }
 
-    getAttributes().sendEvent(
+    final deliver =
+        state.extensions.get<MAMData>()?.onResult ?? getAttributes().sendEvent;
+    deliver(
       MessageEvent(
         (state.stanza.attributes['from']! as String).toJID(),
         (state.stanza.attributes['to'] as String?)?.toJID(),

@@ -11,6 +11,29 @@ import '../helpers/xmpp.dart';
 void main() {
   initLogger();
 
+  test('occupant id is a unique child, never the stanza id', () async {
+    final handler = OccupantIdManager().getIncomingStanzaHandlers().single;
+    for (final ids in [
+      <String>[],
+      [''],
+      ['one'],
+      ['one', 'two'],
+    ]) {
+      final stanza = Stanza.message(
+        id: 'wire',
+        children: [for (final id in ids) OccupantIdData(id).toXML()],
+      );
+      final state = await handler.callback(
+        stanza,
+        StanzaHandlerData(false, false, stanza, TypedMap()),
+      );
+      expect(
+        state.extensions.get<OccupantIdData>()?.id,
+        ids.length == 1 && ids.single.isNotEmpty ? 'one' : null,
+      );
+    }
+  });
+
   for (final condition in [
     'forbidden',
     'not-allowed',
@@ -91,6 +114,7 @@ void main() {
           from: '$jid/$nick',
           type: offline ? 'unavailable' : null,
           children: [
+            OccupantIdData('identity-$nick').toXML(),
             XMLNode.xmlns(
               tag: 'x',
               xmlns: mucUserXmlns,
@@ -118,7 +142,17 @@ void main() {
       await presence('other', []);
       await presence('me', ['110']);
       expect((await joining).get<bool>(), isTrue);
+      final private = Stanza.message(from: '$jid/other', type: 'chat');
+      final received = await manager
+          .getIncomingStanzaHandlers()
+          .singleWhere((h) => h.stanzaTag == 'message')
+          .callback(
+            private,
+            StanzaHandlerData(false, false, private, TypedMap()),
+          );
+      final snapshot = received.extensions.get<MucPrivateMessageData>();
       await presence('other', ['321'], offline: true);
+      expect(snapshot?.sender?.occupantId, 'identity-other');
       expect(
         holder.sentEvents.whereType<MucAffiliationsChangedEvent>(),
         hasLength(1),

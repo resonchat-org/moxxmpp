@@ -16,11 +16,16 @@ import 'package:moxxmpp/src/xeps/xep_0030/xep_0030.dart';
 import 'package:moxxmpp/src/xeps/xep_0297.dart';
 import 'package:moxxmpp/src/xeps/xep_0386.dart';
 
+enum CarbonDirection { received, sent }
+
 class CarbonsData implements StanzaHandlerExtension {
-  const CarbonsData(this.isCarbon);
+  const CarbonsData(this.isCarbon, {this.direction});
 
   /// Indicates whether this message is a carbon.
   final bool isCarbon;
+
+  /// The verified wrapper, not a guess based on the inner message's sender.
+  final CarbonDirection? direction;
 }
 
 /// This manager class implements support for XEP-0280.
@@ -45,14 +50,14 @@ class CarbonsManager extends XmppManagerBase {
       stanzaTag: 'message',
       tagName: 'received',
       tagXmlns: carbonsXmlns,
-      callback: _onMessageReceived,
+      callback: _onCarbon,
       priority: stanzaUnwrapPriority,
     ),
     StanzaHandler(
       stanzaTag: 'message',
       tagName: 'sent',
       tagXmlns: carbonsXmlns,
-      callback: _onMessageSent,
+      callback: _onCarbon,
       priority: stanzaUnwrapPriority,
     ),
   ];
@@ -83,35 +88,43 @@ class CarbonsManager extends XmppManagerBase {
     }
   }
 
-  Future<StanzaHandlerData> _onMessageReceived(
+  Future<StanzaHandlerData> _onCarbon(
     Stanza message,
     StanzaHandlerData state,
   ) async {
-    final from = JID.fromString(message.attributes['from']! as String);
-    final received = message.firstTag('received', xmlns: carbonsXmlns)!;
-    if (!isCarbonValid(from)) return state..done = true;
-
-    final forwarded = received.firstTag('forwarded', xmlns: forwardedXmlns)!;
-    final carbon = unpackForwarded(forwarded);
+    // `done` alone only ends pre-processing; the normal handlers would still
+    // deliver the wrapper's body, receipts and other extensions as live data.
+    StanzaHandlerData reject() => state
+      ..done = true
+      ..skip = true;
+    final own = getAttributes().getFullJID();
+    final from = forwardedAddress(message.from);
+    final to = forwardedAddress(message.to);
+    final wrappers = message.findTagsByXmlns(carbonsXmlns);
+    if (from == null ||
+        !isCarbonValid(from) ||
+        (message.to != null && to != own && to != own.toBare()) ||
+        wrappers.length != 1 ||
+        message.firstTag('result', xmlns: mamXmlns) != null) {
+      return reject();
+    }
+    final inner = serverForward(wrappers.single);
+    if (inner == null) return reject();
+    final carbon = Stanza.fromXMLNode(inner);
+    final sender = forwardedAddress(carbon.from);
+    final recipient = forwardedAddress(carbon.to);
+    final direction = CarbonDirection.values.byName(wrappers.single.tag);
+    if (sender == null ||
+        recipient == null ||
+        carbon.type == 'groupchat' ||
+        (direction == CarbonDirection.sent
+            ? !own.bareCompare(sender)
+            : !own.bareCompare(recipient))) {
+      return reject();
+    }
 
     return state
-      ..extensions.set(const CarbonsData(true))
-      ..stanza = carbon;
-  }
-
-  Future<StanzaHandlerData> _onMessageSent(
-    Stanza message,
-    StanzaHandlerData state,
-  ) async {
-    final from = JID.fromString(message.attributes['from']! as String);
-    final sent = message.firstTag('sent', xmlns: carbonsXmlns)!;
-    if (!isCarbonValid(from)) return state..done = true;
-
-    final forwarded = sent.firstTag('forwarded', xmlns: forwardedXmlns)!;
-    final carbon = unpackForwarded(forwarded);
-
-    return state
-      ..extensions.set(const CarbonsData(true))
+      ..extensions.set(CarbonsData(true, direction: direction))
       ..stanza = carbon;
   }
 

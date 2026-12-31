@@ -16,6 +16,15 @@ class OccupantIdData implements StanzaHandlerExtension {
   /// The unique occupant id.
   final String id;
 
+  /// The id belongs to the extension, not the enclosing stanza. Duplicate
+  /// elements cannot identify a unique occupant.
+  static OccupantIdData? parse(Stanza stanza) {
+    final elements = stanza.findTags('occupant-id', xmlns: occupantIdXmlns);
+    if (elements.length != 1) return null;
+    final id = elements.single.attributes['id'];
+    return id is String && id.trim().isNotEmpty ? OccupantIdData(id) : null;
+  }
+
   XMLNode toXML() {
     return XMLNode.xmlns(
       tag: 'occupant-id',
@@ -50,7 +59,8 @@ class OccupantIdManager extends XmppManagerBase {
     Stanza stanza,
     StanzaHandlerData state,
   ) async {
-    return state
-      ..extensions.set(OccupantIdData(stanza.attributes['id']! as String));
+    final data = OccupantIdData.parse(stanza);
+    if (data != null) state.extensions.set(data);
+    return state;
   }
 }

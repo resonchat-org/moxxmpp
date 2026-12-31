@@ -2,6 +2,7 @@ import 'package:meta/meta.dart';
 import 'package:synchronized/synchronized.dart';
 import 'package:uuid/uuid.dart';
 
+import 'package:moxxmpp/src/events.dart';
 import 'package:moxxmpp/src/jid.dart';
 import 'package:moxxmpp/src/managers/base.dart';
 import 'package:moxxmpp/src/managers/data.dart';
@@ -14,6 +15,7 @@ import 'package:moxxmpp/src/stringxml.dart';
 import 'package:moxxmpp/src/util/result.dart';
 import 'package:moxxmpp/src/xeps/xep_0004.dart';
 import 'package:moxxmpp/src/xeps/xep_0203.dart';
+import 'package:moxxmpp/src/xeps/xep_0297.dart';
 
 abstract class MAMError {}
 
@@ -46,7 +48,11 @@ class MamQueryResult {
 }
 
 class MAMData extends StanzaHandlerExtension {
-  MAMData(this.queryId, this.delay, {this.archiveId});
+  MAMData(this.queryId, this.delay, {this.archiveId, this.onResult});
+
+  /// When supplied, deliver parsed message/receipt events directly to their
+  /// query instead of racing the asynchronous connection event broadcast.
+  final void Function(XmppEvent)? onResult;
 
   /// The id of the query.
   final String? queryId;
@@ -59,11 +65,18 @@ class MAMData extends StanzaHandlerExtension {
   final DelayedDeliveryData delay;
 }
 
+class _PendingQuery {
+  _PendingQuery({this.peer, this.onResult});
+
+  final JID? peer;
+  final void Function(XmppEvent)? onResult;
+  int count = 0;
+}
+
 class MessageArchiveManagementManager extends XmppManagerBase {
   MessageArchiveManagementManager() : super(mamManager);
 
-  /// Map for keeping track of pending queries. Query key -> Number of messages we received.
-  final Map<PendingQueryKey, int> _pendingQueries = {};
+  final Map<PendingQueryKey, _PendingQuery> _pendingQueries = {};
 
   /// Lock for accessing [_pendingQueries].
   final Lock _lock = Lock();
@@ -90,7 +103,7 @@ class MessageArchiveManagementManager extends XmppManagerBase {
   @visibleForTesting
   Future<void> registerPendingQueryForTest(JID archive, String queryId) async {
     await _lock.synchronized(() {
-      _pendingQueries[(archive, queryId)] = 0;
+      _pendingQueries[(archive, queryId)] = _PendingQuery();
     });
   }
 
@@ -102,30 +115,59 @@ class MessageArchiveManagementManager extends XmppManagerBase {
     final qid = result.attributes['queryid'] as String?;
     final archiveId = result.attributes['id'] as String?;
     final forwarded = result.firstTag('forwarded', xmlns: forwardedXmlns);
-    final message = forwarded?.firstTag('message', xmlns: stanzaXmlns);
+    final message = serverForward(result);
     final delay = forwarded?.firstTag('delay', xmlns: delayedDeliveryXmlns);
     final stamp = DateTime.tryParse(
       delay?.attributes['stamp'] as String? ?? '',
     );
-    if (stanza.from == null ||
+    final own = getAttributes().getFullJID();
+    // XEP-0313's user-archive examples omit the outer `from`. Resolve only
+    // against the authenticated account and its own pending query key. A
+    // missing sender never authorizes a room or an arbitrary matching qid.
+    final jid = stanza.from == null
+        ? own.toBare()
+        : forwardedAddress(stanza.from);
+    final outerTo = forwardedAddress(stanza.to);
+    final sender = forwardedAddress(message?.attributes['from'] as String?);
+    final to = forwardedAddress(message?.attributes['to'] as String?);
+    if (jid == null ||
         qid == null ||
         message == null ||
-        stamp == null) {
+        stamp == null ||
+        sender == null ||
+        (stanza.from == null && to == null) ||
+        (message.attributes['to'] != null && to == null) ||
+        (stanza.to != null && outerTo != own && outerTo != own.toBare()) ||
+        stanza.findTags('result', xmlns: mamXmlns).length != 1 ||
+        stanza.firstTagByXmlns(carbonsXmlns) != null) {
       logger.warning('Ignoring malformed MAM result');
       return data
         ..done = true
         ..skip = true;
     }
 
-    final jid = JID.fromString(stanza.from!);
     final key = (jid, qid);
-    final isQuerying = await _lock.synchronized(() {
-      final count = _pendingQueries[key];
-      if (count == null) return false;
-      _pendingQueries[key] = count + 1;
-      return true;
+    final query = await _lock.synchronized(() {
+      final pending = _pendingQueries[key];
+      if (pending == null) return null;
+      final sent = own.bareCompare(sender);
+      final account = own.bareCompare(jid);
+      final peer = sent ? to : sender;
+      // A room archive cannot supply direct messages or impersonate another
+      // room. Account results must name this account when an address is given.
+      if (account
+          ? message.attributes['type'] == 'groupchat' ||
+                (sent && to == null) ||
+                (!sent && to != null && !own.bareCompare(to))
+          : !jid.bareCompare(sender) ||
+                message.attributes['type'] != 'groupchat') {
+        return null;
+      }
+      if (pending.peer != null && peer?.toBare() != pending.peer) return null;
+      pending.count++;
+      return pending;
     });
-    if (!isQuerying) {
+    if (query == null) {
       logger.warning('Received unexpected MAM result. Ignoring...');
       return data
         ..done = true
@@ -136,7 +178,12 @@ class MessageArchiveManagementManager extends XmppManagerBase {
     // archived stanza — same order as monocles accept() after getForwarded…
     return data
       ..extensions.set(
-        MAMData(qid, DelayedDeliveryData(jid, stamp), archiveId: archiveId),
+        MAMData(
+          qid,
+          DelayedDeliveryData(jid, stamp),
+          archiveId: archiveId,
+          onResult: query.onResult,
+        ),
       )
       ..stanza = Stanza.fromXMLNode(message);
   }
@@ -150,6 +197,10 @@ class MessageArchiveManagementManager extends XmppManagerBase {
   /// [beforeId]/[afterId]/[ids] are the optional `urn:xmpp:mam:2#extended`
   /// form fields. They require server support for that feature.
   ///
+  /// [onResult] receives the parsed messages, receipts and chat markers for
+  /// this page in stanza order, before the final IQ completes. Enqueue work
+  /// here and await it *after* this method returns, never on the stanza queue.
+  ///
   /// Returns either a [MAMError] or a [MamQueryResult] describing the page.
   Future<Result<MAMError, MamQueryResult>> requestMessages(
     JID archive, {
@@ -162,6 +213,7 @@ class MessageArchiveManagementManager extends XmppManagerBase {
     String? afterId,
     List<String>? ids,
     int? pageSize,
+    void Function(XmppEvent)? onResult,
   }) async {
     assert(
       !(ids != null && (beforeId != null || afterId != null)),
@@ -175,7 +227,10 @@ class MessageArchiveManagementManager extends XmppManagerBase {
     final uuid = const Uuid().v4();
     final key = (archive, uuid);
     await _lock.synchronized(() {
-      _pendingQueries[key] = 0;
+      _pendingQueries[key] = _PendingQuery(
+        peer: withJid?.toBare(),
+        onResult: onResult,
+      );
     });
 
     final formFields = <DataFormField>[
@@ -272,7 +327,8 @@ class MessageArchiveManagementManager extends XmppManagerBase {
       );
     } finally {
       messageCount =
-          await _lock.synchronized(() => _pendingQueries.remove(key)) ?? 0;
+          await _lock.synchronized(() => _pendingQueries.remove(key)?.count) ??
+          0;
     }
 
     // Check if the query finished successfully

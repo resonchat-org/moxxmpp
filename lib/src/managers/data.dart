@@ -16,6 +16,7 @@ class StanzaHandlerData {
     this.shouldEncrypt = true,
     this.omemoRecipientJids,
     this.skip = false,
+    this.authenticated = false,
   });
 
   /// Indicates to the runner that processing is now done. This means that all
@@ -60,4 +61,8 @@ class StanzaHandlerData {
 
   /// Additional data from other managers.
   final TypedMap<StanzaHandlerExtension> extensions;
+
+  /// True when the stanza content was opened from an authenticated encrypted
+  /// envelope (for example a PQ OMEMO2 SCE payload).
+  bool authenticated;
 }

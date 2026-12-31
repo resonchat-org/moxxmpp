@@ -122,6 +122,7 @@ class RoomMember {
     this.affiliation,
     this.role, {
     this.realJid,
+    this.occupantId,
     this.show,
   });
 
@@ -140,6 +141,9 @@ class RoomMember {
   /// (Conversations drops encrypted MUC traffic without a real JID).
   final JID? realJid;
 
+  /// XEP-0421 identity from this presence, if supplied by the room.
+  final String? occupantId;
+
   /// RFC 6121 `<show/>` from this occupant's MUC presence (Gajim
   /// `GroupchatParticipant.show`). Null when unavailable / not present.
   final PresenceShow? show;
@@ -156,6 +160,7 @@ class RoomMember {
       affiliation ?? this.affiliation,
       role ?? this.role,
       realJid: realJid ?? this.realJid,
+      occupantId: occupantId,
       show: show ?? this.show,
     );
   }

@@ -8,6 +8,7 @@ import 'package:moxxmpp/src/util/typed_map.dart';
 import 'package:moxxmpp/src/xeps/xep_0030/types.dart';
 import 'package:moxxmpp/src/xeps/xep_0060/xep_0060.dart';
 import 'package:moxxmpp/src/xeps/xep_0084.dart';
+import 'package:moxxmpp/src/xeps/xep_0280.dart';
 import 'package:moxxmpp/src/xeps/xep_0333.dart';
 
 abstract class XmppEvent {}
@@ -112,16 +113,48 @@ class MessageEvent extends XmppEvent {
 
 /// Triggered when a client responds to our delivery receipt request
 class DeliveryReceiptReceivedEvent extends XmppEvent {
-  DeliveryReceiptReceivedEvent({required this.from, required this.id, this.to});
+  DeliveryReceiptReceivedEvent({
+    required this.from,
+    required this.id,
+    this.to,
+    this.authenticated = false,
+  });
 
   /// Original addressee of a receipt mirrored by carbons or the archive.
   final JID? to;
   final JID from;
   final String id;
+
+  /// True when the receipt came out of an authenticated SCE envelope.
+  final bool authenticated;
 }
 
 class ChatMarkerEvent extends XmppEvent {
-  ChatMarkerEvent(this.from, this.type, this.id);
+  ChatMarkerEvent(
+    this.from,
+    this.type,
+    this.id, {
+    this.to,
+    this.messageType,
+    this.sender,
+    this.carbonDirection,
+    this.archive,
+    this.roomReader,
+    this.authenticated = false,
+  });
+
+  /// Original envelope, after verified server forwarding only.
+  final JID? to;
+  final String? messageType;
+  final CarbonDirection? carbonDirection;
+  final JID? archive;
+
+  /// Author of a sender-scoped MUC id (not the reader).
+  final JID? sender;
+
+  /// Real reader identity from live room presence or the room archive.
+  /// Never look up a delayed marker using a nickname's current occupant.
+  final JID? roomReader;
 
   /// The entity that sent the chat marker.
   final JID from;
@@ -131,6 +164,9 @@ class ChatMarkerEvent extends XmppEvent {
 
   /// The id of the message that the marker applies to.
   final String id;
+
+  /// True when the marker came out of an authenticated SCE envelope.
+  final bool authenticated;
 }
 
 // Triggered when we received a Stream resumption ID

@@ -10,6 +10,7 @@ import 'package:moxxmpp/src/namespaces.dart';
 import 'package:moxxmpp/src/stanza.dart';
 import 'package:moxxmpp/src/stringxml.dart';
 import 'package:moxxmpp/src/util/typed_map.dart';
+import 'package:moxxmpp/src/xeps/xep_0313.dart';
 
 class MessageDeliveryReceiptData implements StanzaHandlerExtension {
   const MessageDeliveryReceiptData(this.receiptRequested);
@@ -93,11 +94,14 @@ class MessageDeliveryReceiptManager extends XmppManagerBase {
         id.isEmpty) {
       return state;
     }
-    getAttributes().sendEvent(
+    final deliver =
+        state.extensions.get<MAMData>()?.onResult ?? getAttributes().sendEvent;
+    deliver(
       DeliveryReceiptReceivedEvent(
         from: JID.fromString(from),
         to: to == null || to.isEmpty ? null : JID.fromString(to),
         id: id,
+        authenticated: state.authenticated,
       ),
     );
     // A receipt can accompany a reply or a chat marker.

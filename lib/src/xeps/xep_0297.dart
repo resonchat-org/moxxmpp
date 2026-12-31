@@ -1,5 +1,6 @@
 import 'package:meta/meta.dart';
 
+import 'package:moxxmpp/src/jid.dart';
 import 'package:moxxmpp/src/managers/base.dart';
 import 'package:moxxmpp/src/managers/data.dart';
 import 'package:moxxmpp/src/managers/handlers.dart';
@@ -25,6 +26,34 @@ Stanza unpackForwarded(XMLNode forwarded) {
 
   final stanza = forwarded.firstTag('message', xmlns: stanzaXmlns)!;
   return Stanza.fromXMLNode(stanza);
+}
+
+/// Only a single, unambiguous server envelope may replace an inbound stanza.
+/// In particular, never unwrap a sender-provided carbon inside a MAM result.
+@internal
+XMLNode? serverForward(XMLNode wrapper) {
+  final forwards = wrapper.findTags('forwarded', xmlns: forwardedXmlns);
+  if (forwards.length != 1) return null;
+  final messages = forwards.single.findTags('message', xmlns: stanzaXmlns);
+  if (messages.length != 1) return null;
+  final inner = messages.single;
+  if (inner.firstTag('received', xmlns: carbonsXmlns) != null ||
+      inner.firstTag('sent', xmlns: carbonsXmlns) != null ||
+      inner.firstTag('result', xmlns: mamXmlns) != null) {
+    return null;
+  }
+  return inner;
+}
+
+/// Check the address before passing it to JID.fromString (which asserts on
+/// empty local/resource parts). Resource parts may themselves contain slashes.
+@internal
+JID? forwardedAddress(String? raw) {
+  if (raw == null || raw.isEmpty || raw.startsWith('@')) return null;
+  final slash = raw.indexOf('/');
+  if (slash == raw.length - 1) return null;
+  final jid = JID.fromString(raw);
+  return jid.domain.isEmpty || jid.domain.contains('@') ? null : jid;
 }
 
 /// A user-facing XEP-0297 forward (direct child of `<message/>`, not Carbons/MAM).

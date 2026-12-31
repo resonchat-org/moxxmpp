@@ -18,16 +18,41 @@ void main() {
   });
 
   for (final tag in ['received', 'sent']) {
+    test('self-addressed $tag carbon retains its original direction', () async {
+      final manager = CarbonsManager()..setEnabled();
+      await TestingManagerHolder().register([manager]);
+      final own = TestingManagerHolder.jid.toBare();
+      final stanza = Stanza.fromXMLNode(
+        XMLNode.fromString('''
+<message from="$own" to="${TestingManagerHolder.jid}">
+  <$tag xmlns="$carbonsXmlns"><forwarded xmlns="$forwardedXmlns">
+    <message xmlns="$stanzaXmlns" from="$own/pc" to="$own/phone"><body>note</body></message>
+  </forwarded></$tag>
+</message>'''),
+      );
+      final handler = manager.getIncomingPreStanzaHandlers().singleWhere(
+        (h) => h.matches(stanza),
+      );
+      final state = await handler.callback(
+        stanza,
+        StanzaHandlerData(false, false, stanza, TypedMap()),
+      );
+      expect(state.skip, isFalse);
+      expect(state.extensions.get<CarbonsData>()?.direction?.name, tag);
+      expect(state.stanza.firstTag('body')?.innerText(), 'note');
+    });
+
     test('unwrap $tag carbon without optional message id or type', () async {
       final manager = CarbonsManager()..setEnabled();
       await TestingManagerHolder().register([manager]);
       final own = TestingManagerHolder.jid.toBare();
       final sender = tag == 'sent' ? '$own/mobile' : 'bob@example.org';
+      final to = tag == 'sent' ? 'bob@example.org' : '$own/mobile';
       final stanza = Stanza.fromXMLNode(
         XMLNode.fromString('''
 <message from="$own">
   <$tag xmlns="$carbonsXmlns"><forwarded xmlns="$forwardedXmlns">
-    <message xmlns="$stanzaXmlns" from="$sender" to="user@example.org"><body>hello</body></message>
+    <message xmlns="$stanzaXmlns" from="$sender" to="$to"><body>hello</body></message>
   </forwarded></$tag>
 </message>'''),
       );
@@ -40,8 +65,65 @@ void main() {
       );
       expect(state.stanza.firstTag('body')?.innerText(), 'hello');
       expect(state.extensions.get<CarbonsData>()?.isCarbon, isTrue);
+      expect(state.extensions.get<CarbonsData>()?.direction?.name, tag);
+      expect(state.skip, isFalse);
     });
   }
+
+  test(
+    'malformed, nested and misdirected copies never reach normal handlers',
+    () async {
+      final manager = CarbonsManager()..setEnabled();
+      await TestingManagerHolder().register([manager]);
+      final own = TestingManagerHolder.jid.toBare();
+      const peer = 'peer@example.org';
+      final received =
+          '<message xmlns="$stanzaXmlns" from="$peer" to="$own/pc"/>';
+      for (final (outer, tag, inner) in [
+        ('', 'received', received),
+        ('from="$peer"', 'received', received),
+        ('from="$own/pc"', 'received', received),
+        ('from="$own" to="$peer"', 'received', received),
+        ('from="$own"', 'sent', received),
+        ('from="$own"', 'received', ''),
+        ('from="$own"', 'received', '$received$received'),
+        (
+          'from="$own"',
+          'received',
+          '<message xmlns="$stanzaXmlns" from="$peer" to="other@example.org"/>',
+        ),
+        (
+          'from="$own"',
+          'received',
+          '<message xmlns="$stanzaXmlns" from="$own" to="$peer"/>',
+        ),
+        ('from="$own"', 'sent', '<message xmlns="$stanzaXmlns" from="$own"/>'),
+        (
+          'from="$own"',
+          'received',
+          '<message xmlns="$stanzaXmlns" from="$peer" to="$own"><sent xmlns="$carbonsXmlns"/></message>',
+        ),
+      ]) {
+        final stanza = Stanza.fromXMLNode(
+          XMLNode.fromString('''
+<message $outer><body>outer</body>
+  <$tag xmlns="$carbonsXmlns"><forwarded xmlns="$forwardedXmlns">$inner</forwarded></$tag>
+</message>'''),
+        );
+        final handler = manager.getIncomingPreStanzaHandlers().singleWhere(
+          (h) => h.matches(stanza),
+        );
+        final state = await handler.callback(
+          stanza,
+          StanzaHandlerData(false, false, stanza, TypedMap()),
+        );
+        expect(state.skip, isTrue, reason: stanza.toXml());
+        expect(state.done, isTrue);
+        expect(state.extensions.get<CarbonsData>(), isNull);
+      }
+      expect(stanzaUnwrapPriority, greaterThan(blockedInboundPriority));
+    },
+  );
 
   test(
     "Test if we're vulnerable against CVE-2020-26547 style vulnerabilities",
