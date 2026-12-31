@@ -34,9 +34,8 @@ Future<String> calculateCapabilityHash(
   DiscoInfo info,
 ) async {
   final buffer = StringBuffer();
-  final identitiesSorted = info.identities.map(_identityString).toList();
-  // ignore: cascade_invocations
-  identitiesSorted.sort(ioctetSortComparator);
+  final identitiesSorted = info.identities.map(_identityString).toList()
+    ..sort(ioctetSortComparator);
   buffer.write('${identitiesSorted.join("<")}<');
 
   final featuresSorted = List<String>.from(info.features)

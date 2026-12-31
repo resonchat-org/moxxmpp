@@ -130,8 +130,6 @@ void main() {
     () async {
       final attributes = XmppManagerAttributes(
         sendStanza: (StanzaDetails details) async {
-          // ignore: avoid_print
-          print('==> ${details.stanza.toXml()}');
           return XMLNode(tag: 'iq', attributes: {'type': 'result'});
         },
         sendNonza: (nonza) {},

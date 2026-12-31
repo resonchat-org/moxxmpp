@@ -1,3 +1,5 @@
+import 'dart:developer' as developer;
+
 import 'package:flutter/material.dart';
 
 import 'package:logging/logging.dart';
@@ -27,8 +29,12 @@ class ExampleTcpSocketWrapper extends TCPSocketWrapper {
 void main() {
   Logger.root.level = Level.ALL;
   Logger.root.onRecord.listen((record) {
-    // ignore: avoid_print
-    print('${record.level.name}: ${record.time}: ${record.message}');
+    developer.log(
+      record.message,
+      name: record.loggerName,
+      level: record.level.value,
+      time: record.time,
+    );
   });
 
   runApp(const MyApp());

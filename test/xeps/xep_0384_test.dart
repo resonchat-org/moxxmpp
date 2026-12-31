@@ -143,6 +143,24 @@ void main() {
     return bob;
   }
 
+  test('an empty reviewed set cannot encrypt to discovered devices', () async {
+    await registerPair();
+    await connection.sendStanza(
+      StanzaDetails(
+        message,
+        awaitable: false,
+        bypassQueue: true,
+        forceEncryption: true,
+        extensions: TypedMap<StanzaHandlerExtension>.fromList([
+          OmemoReviewedDevices({peer: <int, String>{}}),
+        ]),
+      ),
+    );
+    await pumpEventQueue();
+    expect(socket.messages, isEmpty);
+    expect(sm.getUnackedStanzaCount(), 0);
+  });
+
   test('resumption replays exactly the original ciphertext', () async {
     await registerPair();
     await connection.sendStanza(details);

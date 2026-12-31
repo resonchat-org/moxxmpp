@@ -46,14 +46,10 @@ void main() {
       counter++;
     });
     await policy.setShouldReconnect(true);
-    // ignore: avoid_print
-    print('policy.setShouldReconnect(true) done');
 
     // We have a failure
     expect(await policy.canTriggerFailure(), true);
     await policy.onFailure();
-    // ignore: avoid_print
-    print('policy.onFailure() done');
 
     unawaited(policy.onTimerElapsed());
     unawaited(policy.onTimerElapsed());

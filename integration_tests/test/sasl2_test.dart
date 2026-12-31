@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:logging/logging.dart';
 import 'package:moxxmpp/moxxmpp.dart';
 import 'package:moxxmpp/socket_tcp.dart';
@@ -15,8 +17,7 @@ class TestingTCPSocketWrapper extends TCPSocketWrapper {
 void main() {
   Logger.root.level = Level.ALL;
   Logger.root.onRecord.listen((record) {
-    // ignore: avoid_print
-    print(
+    stdout.writeln(
       '[${record.level.name}] (${record.loggerName}) ${record.time}: ${record.message}',
     );
   });

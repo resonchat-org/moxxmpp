@@ -151,18 +151,16 @@ class UnknownStanzaError extends StanzaError {}
 const _stanzaNotDefined = Object();
 
 class Stanza extends XMLNode {
-  // ignore: use_super_parameters
   Stanza({
-    required String tag,
+    required super.tag,
     this.to,
     this.from,
     this.type,
     this.id,
-    List<XMLNode> children = const [],
+    super.children,
     Map<String, String> attributes = const {},
     String? xmlns,
   }) : super(
-         tag: tag,
          attributes: <String, dynamic>{
            ...attributes,
            ...type != null
@@ -175,7 +173,6 @@ class Stanza extends XMLNode {
                : <String, dynamic>{},
            if (xmlns != null) 'xmlns': xmlns,
          },
-         children: children,
        );
 
   factory Stanza.iq({

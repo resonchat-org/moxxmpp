@@ -5,12 +5,10 @@ import 'package:moxxmpp/src/stanza.dart';
 import 'package:moxxmpp/src/stringxml.dart';
 
 /// (JID we sent a stanza to, the id of the sent stanza, the tag of the sent stanza).
-// ignore: avoid_private_typedef_functions
 typedef _StanzaCompositeKey = (String?, String, String);
 
 /// (The completer to be completed when the response is received, flag indicating
 ///  whether the response can bypass the queue)
-// ignore: avoid_private_typedef_functions
 typedef _PendingData = (Completer<XMLNode>, bool);
 
 /// (Is the stanza awaited, can it bypass the queue)

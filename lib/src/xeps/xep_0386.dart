@@ -11,7 +11,6 @@ import 'package:moxxmpp/src/xeps/xep_0388/xep_0388.dart';
 
 /// An interface that allows registering against Bind2's feature list in order to
 /// negotiate features inline with Bind2.
-// ignore: one_member_abstracts
 abstract class Bind2FeatureNegotiatorInterface {
   /// Called by the Bind2 negotiator when Bind2 features are received. The returned
   /// [XMLNode]s are added to Bind2's bind request.

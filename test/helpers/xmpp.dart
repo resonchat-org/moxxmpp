@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:logging/logging.dart';
 import 'package:test/test.dart';
 
 import 'package:moxxmpp/moxxmpp.dart';
@@ -148,16 +149,14 @@ class StubTCPSocket extends BaseSocketWrapper {
 
   /// Let the "connection" receive [data].
   void injectRawXml(String data) {
-    // ignore: avoid_print
-    print('<== $data');
+    Logger('MockSocket').finest('<== $data');
     _dataStream.add(data);
   }
 
   @override
   bool write(Object? object, {String? redact}) {
     var str = object! as String;
-    // ignore: avoid_print
-    print('==> $str');
+    Logger('MockSocket').finest('==> $str');
 
     if (_state >= _play.length) {
       _state++;
@@ -197,8 +196,7 @@ class StubTCPSocket extends BaseSocketWrapper {
       }
     }
 
-    // ignore: avoid_print
-    print('<== $response');
+    Logger('MockSocket').finest('<== $response');
     _dataStream.add(response);
     return true;
   }

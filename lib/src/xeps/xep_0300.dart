@@ -149,8 +149,9 @@ class CryptographicHashManager extends XmppManagerBase {
         algo = Sha512();
       case HashFunction.blake2b512:
         algo = Blake2b();
-      // ignore: no_default_cases
-      default:
+      case HashFunction.sha3_256:
+      case HashFunction.sha3_512:
+      case HashFunction.blake2b256:
         throw Exception();
     }
 

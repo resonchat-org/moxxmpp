@@ -360,6 +360,7 @@ class OmemoManager extends XmppManagerBase {
     final result = await om.onOutgoingStanza(
       axolotl.AxolotlOutgoingStanza(
         recipientJids: encryptToJids,
+        reviewedDevices: state.extensions.get<OmemoReviewedDevices>()?.devices,
         payload: plaintext,
       ),
     );

@@ -287,8 +287,7 @@ class TCPSocketWrapper extends BaseSocketWrapper {
           onError: finish,
           onDone: finish,
         );
-    // ignore: implicit_dynamic_parameter
-    socket.done.then((_) => finish(), onError: finish);
+    socket.done.then((dynamic _) => finish(), onError: finish);
   }
 
   @override

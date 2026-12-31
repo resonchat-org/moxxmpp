@@ -173,7 +173,6 @@ class XmppConnection {
   Timer? _connectingTimeoutTimer;
 
   /// Completers for certain actions
-  // ignore: use_late_for_private_fields_and_variables
   Completer<Result<bool, XmppError>>? _connectionCompleter;
   int _generation = 0;
   Completer<void>? _networkWait;
@@ -344,11 +343,7 @@ class XmppConnection {
 
     // Prevent the reconnection triggering another reconnection
     _socket.close();
-    _log.finest('_attemptReconnection: Socket closed');
-
-    // Connect again
-    // ignore: cascade_invocations
-    _log.finest('Calling _connectImpl() from _attemptReconnection');
+    _log.finest('_attemptReconnection: Socket closed, reconnecting');
     unawaited(_connectImpl(waitForConnection: true));
   }
 

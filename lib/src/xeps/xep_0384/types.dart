@@ -21,6 +21,16 @@ class OmemoEncryptionError {
   final Map<String, List<EncryptToJidError>> deviceEncryptionErrors;
 }
 
+/// Local-only recipient restriction, never serialized into the message.
+class OmemoReviewedDevices extends StanzaHandlerExtension {
+  OmemoReviewedDevices(Map<String, Map<int, String>> devices)
+    : devices = Map.unmodifiable({
+        for (final e in devices.entries)
+          e.key: Map<int, String>.unmodifiable(e.value),
+      });
+  final Map<String, Map<int, String>> devices;
+}
+
 class OmemoData extends StanzaHandlerExtension {
   OmemoData(this.newRatchets, this.replacedRatchets);
 

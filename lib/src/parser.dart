@@ -1,12 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:moxxmpp/src/stringxml.dart';
-
-// ignore: implementation_imports
-import 'package:xml/src/xml_events/utils/conversion_sink.dart';
 import 'package:xml/xml.dart';
 import 'package:xml/xml_events.dart';
+
+import 'package:moxxmpp/src/stringxml.dart';
 
 /// A result object for XmlStreamBuffer.
 abstract class XMPPStreamObject {}
@@ -27,34 +25,34 @@ class XMPPStreamHeader extends XMPPStreamObject {
   final Map<String, String> attributes;
 }
 
+/// Collect all output chunks emitted by one synchronous converter input.
+class _ChunkOutput<T> implements Sink<List<T>> {
+  final items = <T>[];
+
+  @override
+  void add(List<T> data) => items.addAll(data);
+
+  @override
+  void close() {}
+}
+
 /// A wrapper around a [Converter]'s [Converter.startChunkedConversion] method.
 class _ChunkedConversionBuffer<S, T> {
   /// Use the converter [converter].
   _ChunkedConversionBuffer(Converter<S, List<T>> converter) {
-    _outputSink = ConversionSink<List<T>>(_results.addAll);
     _inputSink = converter.startChunkedConversion(_outputSink);
   }
 
-  /// The results of the converter.
-  final List<T> _results = List<T>.empty(growable: true);
+  final _outputSink = _ChunkOutput<T>();
+  late final Sink<S> _inputSink;
 
-  /// The sink that outputs to [_results].
-  late ConversionSink<List<T>> _outputSink;
-
-  /// The sink that we use for input.
-  late Sink<S> _inputSink;
-
-  /// Close all opened sinks.
-  void close() {
-    _inputSink.close();
-    _outputSink.close();
-  }
+  void close() => _inputSink.close();
 
   /// Turn the input [input] into a list of [T] according to the initial converter.
   List<T> convert(S input) {
-    _results.clear();
+    _outputSink.items.clear();
     _inputSink.add(input);
-    return _results;
+    return _outputSink.items;
   }
 }
 
