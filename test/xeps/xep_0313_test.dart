@@ -60,6 +60,25 @@ void main() {
     });
   }
 
+  test(
+    'a fin with missing results cannot complete a page or expose its cursor',
+    () async {
+      final mam = MessageArchiveManagementManager();
+      final holder = TestingManagerHolder(
+        sendStanza: (details) async {
+          expect((await deliver(mam, 'previous-query')).skip, isTrue);
+          return XMLNode.fromString(
+            "<iq type='result'><fin xmlns='$mamXmlns' complete='true'> "
+            "<set xmlns='$rsmXmlns'><last>lost</last></set></fin></iq>",
+          );
+        },
+      );
+      await holder.register([mam]);
+      final result = await mam.requestMessages(archive, rsmAfter: 'safe');
+      expect(result.isType<MAMError>(), isTrue);
+    },
+  );
+
   test('send failure retires the MAM query before a delayed result', () async {
     final mam = MessageArchiveManagementManager();
     late String id;

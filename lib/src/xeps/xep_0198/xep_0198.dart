@@ -113,13 +113,14 @@ class StreamManagementManager extends XmppManagerBase {
     });
   }
 
-  /// Resets the state such that a resumption is no longer possible without creating
-  /// a new session. Primarily useful for clearing the state after disconnecting
-  Future<void> resetState() async {
+  /// Release local replay ownership after pending counter writes have settled.
+  /// A replacement connection can load the saved session unless we logged out.
+  Future<void> resetState({bool preserveResumption = false}) async {
     _disableStreamManagement();
     _streamResumed = false;
     await _stateLock.synchronized(() async {
       _unackedStanzas.clear();
+      if (preserveResumption) return;
       _state = const StreamManagementState(0, 0);
       await commitState();
     });
@@ -271,6 +272,7 @@ class StreamManagementManager extends XmppManagerBase {
 
   /// To be called when receiving a <r /> nonza.
   Future<bool> _handleAckRequest(XMLNode nonza) async {
+    if (!_streamManagementEnabled) return false;
     final attrs = getAttributes();
     logger.finest('Sending ack response');
     await _stateLock.synchronized(() async {
@@ -283,12 +285,13 @@ class StreamManagementManager extends XmppManagerBase {
   /// Called when we receive an <a /> nonza from the server.
   /// This is a response to the question "How many of my stanzas have you handled".
   Future<bool> _handleAckResponse(XMLNode nonza) async {
+    if (!_streamManagementEnabled) return false;
     final h = handledCount(nonza);
     if (h != null) await _acknowledge(h);
     return true;
   }
 
-  Future<void> _acknowledge(int h) async {
+  Future<void> _acknowledge(int h, {bool resuming = false}) async {
     // Sequence numbers wrap. Within the outstanding window, a small positive
     // modular distance means h follows the sequence, even across zero.
     bool acknowledged(int sequence) =>
@@ -315,7 +318,11 @@ class StreamManagementManager extends XmppManagerBase {
         }
       }
 
-      if (h != _state.c2s && acknowledged(_state.c2s)) {
+      // A replacement manager restores counters but has no replay queue.
+      // Start after the last stanza the server actually handled, not after
+      // writes lost with the old transport. Ordinary acks never rewind.
+      if (h != _state.c2s &&
+          (acknowledged(_state.c2s) || (resuming && _unackedStanzas.isEmpty))) {
         _state = _state.copyWith(c2s: h);
         await commitState();
       }
@@ -392,7 +399,7 @@ class StreamManagementManager extends XmppManagerBase {
   @visibleForTesting
   Future<void> onStreamResumed(int h) async {
     _streamResumed = true;
-    await _acknowledge(h);
+    await _acknowledge(h, resuming: true);
 
     // Retransmit the rest of the queue
     await _resendStanzas(resumed: true);

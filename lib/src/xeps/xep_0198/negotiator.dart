@@ -170,6 +170,21 @@ class StreamManagementNegotiator extends Sasl2FeatureNegotiator
     // that the server advertises it.
     _supported = true;
 
+    // Stanzas may already arrive after binding. Only the matching XEP-0198
+    // response ends the wait; dispatch intervening traffic before enabling
+    // counting, in wire order.
+    final expected = switch (_state) {
+      _StreamManagementNegotiatorState.ready => null,
+      _StreamManagementNegotiatorState.enableRequested => 'enabled',
+      _StreamManagementNegotiatorState.resumeRequested => 'resumed',
+    };
+    if (expected != null &&
+        (nonza.xmlns != smXmlns ||
+            (nonza.tag != expected && nonza.tag != 'failed'))) {
+      await attributes.getConnection().handleStanza(nonza);
+      return const Result(NegotiatorState.ready);
+    }
+
     switch (_state) {
       case _StreamManagementNegotiatorState.ready:
         final sm = attributes.getManagerById<StreamManagementManager>(
@@ -200,10 +215,7 @@ class StreamManagementNegotiator extends Sasl2FeatureNegotiator
           attributes.getManagerById<CSIManager>(csiManager)?.restoreCSIState();
           return const Result(NegotiatorState.skipRest);
         } else {
-          // We assume it is <failed />
-          _log.info(
-            'Stream resumption failed. Expected <resumed />, got ${nonza.tag}, Proceeding with new stream...',
-          );
+          _log.info('Stream resumption failed. Proceeding with new stream...');
           await _onStreamResumptionFailed(nonza);
           return const Result(NegotiatorState.retryLater);
         }
@@ -214,7 +226,6 @@ class StreamManagementNegotiator extends Sasl2FeatureNegotiator
 
           return const Result(NegotiatorState.done);
         } else {
-          // We assume a <failed />
           _log.warning('Stream Management enablement failed');
           _onStreamEnablementFailed();
           return const Result(NegotiatorState.done);

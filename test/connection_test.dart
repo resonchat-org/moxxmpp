@@ -71,6 +71,125 @@ void main() {
     expect(socket.endpoints, isEmpty);
   });
 
+  test(
+    'SM waits through interleaved presence, counts only managed stanzas and resumes',
+    () async {
+      final login = buildAuthenticatedPlay(settings, sm: true);
+      final socket = StubTCPSocket([
+        ...login.take(4),
+        StringExpectation(
+          "<enable xmlns='$smXmlns' resume='true' />",
+          "<presence from='room@conference.test/me'><x xmlns='$mucUserXmlns'/></presence> "
+              "<failed xmlns='urn:other'/><enabled xmlns='urn:other'/> "
+              "<enabled xmlns='$smXmlns' id='token' resume='true'/>",
+        ),
+        login.last,
+        StringExpectation("<a xmlns='$smXmlns' h='1' />", ''),
+      ]);
+      final conn = connection(socket);
+      final manager = StreamManagementManager();
+      final archive = MessageArchiveManagementManager();
+      await conn.registerManagers([manager, PresenceManager(), archive]);
+      await conn.registerFeatureNegotiators([
+        SaslPlainNegotiator(),
+        ResourceBindingNegotiator(),
+        StreamManagementNegotiator(),
+      ]);
+      final presence = conn
+          .asBroadcastStream()
+          .where((e) => e is PresenceReceivedEvent)
+          .first;
+      await conn
+          .connect(waitUntilLogin: true, enableReconnectOnSuccess: false)
+          .timeout(const Duration(seconds: 2));
+      expect(manager.isStreamManagementEnabled(), isTrue);
+      expect(manager.state.s2c, 0);
+      expect(
+        (await presence as PresenceReceivedEvent).data.from.resource,
+        'me',
+      );
+      socket.injectRawXml(
+        "<presence from='peer@example.org/a'/><r xmlns='$smXmlns'/>",
+      );
+      await pumpEventQueue();
+      expect(socket.getState(), 7);
+      expect(manager.state.s2c, 1);
+      final interrupted = archive.requestMessages(settings.jid.toBare());
+      await pumpEventQueue();
+      expect(socket.getState(), 8);
+      socket.injectSocketFault();
+      await pumpEventQueue();
+      expect(await conn.getConnectionState(), XmppConnectionState.notConnected);
+      await conn.disconnect(preserveResumption: true);
+      expect((await interrupted).isType<MAMError>(), isTrue);
+      expect(socket.getState(), 8, reason: 'no unavailable or stream close');
+      expect(manager.state.c2s, greaterThan(0));
+      expect(manager.getUnackedStanzas(), isEmpty);
+
+      final nextSocket = StubTCPSocket([
+        ...login.take(3),
+        StringExpectation(
+          "<resume xmlns='$smXmlns' previd='token' h='1' />",
+          "<iq type='result' id='late'/><failed xmlns='urn:other'/> "
+              "<resumed xmlns='$smXmlns' previd='token' h='0'/>",
+        ),
+        StringExpectation("<a xmlns='$smXmlns' h='2' />", ''),
+      ]);
+      final next = connection(nextSocket);
+      final restored = StreamManagementManager();
+      await restored.setState(manager.state);
+      await next.registerManagers([restored]);
+      await next.registerFeatureNegotiators([
+        SaslPlainNegotiator(),
+        ResourceBindingNegotiator(),
+        StreamManagementNegotiator(),
+      ]);
+      await next
+          .connect(waitUntilLogin: true)
+          .timeout(const Duration(seconds: 2));
+      expect(nextSocket.getState(), 4);
+      expect(restored.streamResumed, isTrue);
+      expect(restored.state.s2c, 1);
+      expect(restored.state.c2s, 0);
+      nextSocket.injectRawXml(
+        "<iq type='result' id='late'><fin xmlns='$mamXmlns'/></iq> "
+        "<r xmlns='$smXmlns'/>",
+      );
+      await pumpEventQueue();
+      expect(restored.state.s2c, 2);
+      expect(nextSocket.getState(), 5);
+      await next.disconnect();
+      expect(restored.state.streamResumptionId, isNull);
+    },
+  );
+
+  test(
+    'late MAM fin and IQ errors are silent; unhandled requests still bounce',
+    () async {
+      final socket = StubTCPSocket(
+        buildAuthenticatedPlay(settings).take(4).toList(),
+      );
+      final conn = connection(socket);
+      await conn.registerFeatureNegotiators([
+        SaslPlainNegotiator(),
+        ResourceBindingNegotiator(),
+      ]);
+      await conn.connect(waitUntilLogin: true);
+      socket.injectRawXml(
+        "<iq type='result' id='old'><fin xmlns='$mamXmlns'/></iq> "
+        "<iq type='error' id='old2'><error type='cancel'/></iq>",
+      );
+      await pumpEventQueue();
+      expect(socket.getState(), 4);
+      socket.injectRawXml(
+        "<iq type='get' id='new'><query xmlns='urn:unknown'/></iq>",
+      );
+      await pumpEventQueue();
+      expect(socket.getState(), 5);
+      await conn.disconnect();
+    },
+  );
+
   test('a resource conflict retries once with server assignment', () async {
     final socket = StubTCPSocket([
       ...buildAuthenticatedPlay(settings).take(3),

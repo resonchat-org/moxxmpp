@@ -754,8 +754,10 @@ class XmppConnection {
     return data.done;
   }
 
-  /// Called whenever we receive a stanza after resource binding or stream resumption.
-  Future<void> _handleStanza(XMLNode nonza) async {
+  /// Dispatch traffic outside the active negotiation, including stanzas
+  /// received between resource binding and SM enablement.
+  @internal
+  Future<void> handleStanza(XMLNode nonza) async {
     // Process nonzas separately
     if (!['message', 'iq', 'presence'].contains(nonza.tag)) {
       _log.finest('<== ${nonza.toXml()}');
@@ -797,6 +799,14 @@ class XmppConnection {
 
     final awaited = await _stanzaAwaiter.onData(incomingPreHandlers.stanza);
     if (awaited) {
+      return;
+    }
+
+    // RFC 6120: a late IQ response (e.g. a previous MAM page's fin)
+    // is not a new request. SM has already counted the incoming stanza.
+    final incoming = incomingPreHandlers.stanza;
+    if (incoming.tag == 'iq' &&
+        (incoming.type == 'result' || incoming.type == 'error')) {
       return;
     }
 
@@ -857,7 +867,7 @@ class XmppConnection {
 
         await _negotiationsHandler.negotiate(event);
       case RoutingState.handleStanzas:
-        await _handleStanza(node);
+        await handleStanza(node);
       case RoutingState.preConnection:
       case RoutingState.error:
         _log.warning('Received data while in non-receiving state');
@@ -879,10 +889,20 @@ class XmppConnection {
     _eventStreamController.add(event);
   }
 
-  /// Attempt to gracefully close the session
-  Future<void> disconnect() async {
+  /// Close this connection and release its waiters. When handing a broken
+  /// transport over to a new connection, keep the resumable stream alive
+  /// at the server and leave its persisted counters intact.
+  Future<void> disconnect({bool preserveResumption = false}) async {
     _invalidateAttempt();
-    await _disconnect(state: XmppConnectionState.notConnected);
+    await _disconnect(
+      state: XmppConnectionState.notConnected,
+      triggeredByUser: !preserveResumption,
+    );
+    _stanzaAwaiter.cancelPending();
+    await _stanzaQueue.clear();
+    await getStreamManagementManager()?.resetState(
+      preserveResumption: preserveResumption,
+    );
   }
 
   Future<void> _disconnect({
@@ -903,13 +923,6 @@ class XmppConnection {
 
     await _setConnectionState(state);
     _socket.close();
-
-    if (triggeredByUser) {
-      _stanzaAwaiter.cancelPending();
-      await _stanzaQueue.clear();
-      // Clear Stream Management state, if available
-      await getStreamManagementManager()?.resetState();
-    }
   }
 
   /// The private implementation for [XmppConnection.connect]. The parameters have

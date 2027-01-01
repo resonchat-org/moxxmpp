@@ -339,6 +339,14 @@ class MessageArchiveManagementManager extends XmppManagerBase {
     final fin = result.firstTag('fin', xmlns: mamXmlns);
     if (fin == null) return Result(UnknownMAMError());
     final set = fin.firstTag('set', xmlns: rsmXmlns);
+    final first = set?.firstTag('first')?.innerText();
+    final last = set?.firstTag('last')?.innerText();
+    // A nonempty RSM range with no accepted result is a missing page, not
+    // the end of the archive. Never hand its cursor to the caller.
+    if (messageCount == 0 &&
+        ((first?.isNotEmpty ?? false) || (last?.isNotEmpty ?? false))) {
+      return Result(UnknownMAMError());
+    }
     // The server may cap a page below the requested maximum. A short page
     // with a usable cursor can still have more history.
     final complete =
@@ -348,8 +356,8 @@ class MessageArchiveManagementManager extends XmppManagerBase {
       MamQueryResult(
         count: messageCount,
         complete: complete,
-        first: set?.firstTag('first')?.innerText(),
-        last: set?.firstTag('last')?.innerText(),
+        first: first,
+        last: last,
       ),
     );
   }

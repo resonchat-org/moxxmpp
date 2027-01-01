@@ -401,6 +401,30 @@ class MUCManager extends XmppManagerBase {
           .toSet();
       final self = statuses.contains(selfPresenceStatus);
       final item = x.firstTag('item');
+      // Some services announce the previous connection leaving under our
+      // nick immediately before the new self-presence. This is not a kick
+      // or a refusal of the pending join. Never mask an explicit removal.
+      if (unavailable &&
+          self &&
+          from.resource == room.nick &&
+          _joins.containsKey(bareFrom) &&
+          x.firstTag('destroy') == null &&
+          statuses.every(
+            (code) => code == selfPresenceStatus || code == '333',
+          )) {
+        final reasons = [
+          ...presence.findTags('status'),
+          ...?item?.findTags('reason'),
+        ];
+        if (reasons.any(
+          (node) =>
+              node.innerText().trim().toLowerCase() ==
+              'replaced by new connection',
+        )) {
+          return StanzaHandlerData(true, false, presence, state.extensions);
+        }
+      }
+
       // A nick change is also announced by unavailable presence. It does not
       // end membership. Other occupants may leave during the initial roster.
       if (unavailable &&

@@ -173,6 +173,68 @@ void main() {
     },
   );
 
+  for (final cause in ['status', 'reason', 'kick', 'destroy']) {
+    test(
+      'pending join distinguishes old self-presence from removal: $cause',
+      () async {
+        final sent = Completer<void>();
+        final holder = TestingManagerHolder(
+          sendStanza: (_) async {
+            sent.complete();
+            return null;
+          },
+        );
+        final manager = MUCManager();
+        await holder.register([manager]);
+        final room = JID.fromString('room@conference.test');
+        final joining = manager.joinRoom(room, 'me');
+        await sent.future;
+        Future<void> receive(String xml) async {
+          final stanza = Stanza.fromXMLNode(XMLNode.fromString(xml));
+          final handler = manager.getIncomingStanzaHandlers().singleWhere(
+            (h) => h.matches(stanza),
+          );
+          await handler.callback(
+            stanza,
+            StanzaHandlerData(false, false, stanza, TypedMap()),
+          );
+        }
+
+        const replacement = 'Replaced by new connection';
+        final oldPresence =
+            "<presence from='$room/me' type='unavailable'>"
+            "${cause == 'reason' ? '' : '<status>$replacement</status>'}"
+            "<x xmlns='$mucUserXmlns'><item role='none' affiliation='member'>"
+            "${cause == 'reason' ? '<reason>$replacement</reason>' : ''}"
+            "</item><status code='110'/>"
+            "${cause == 'kick' ? '<status code="307"/>' : ''}"
+            "${cause == 'destroy' ? '<destroy/>' : ''}</x></presence>";
+        await receive(oldPresence);
+        if (cause == 'kick' || cause == 'destroy') {
+          expect((await joining).isType<RoomNotJoinedError>(), isTrue);
+          expect(await manager.getRoomState(room), isNull);
+          expect(holder.sentEvents.last, isA<MucRoomLeftEvent>());
+          return;
+        }
+        expect(holder.sentEvents.whereType<MucRoomLeftEvent>(), isEmpty);
+        await receive(
+          "<presence from='$room/me'><x xmlns='$mucUserXmlns'> "
+          "<item role='participant' affiliation='member'/><status code='110'/></x></presence>",
+        );
+        expect((await manager.getRoomState(room))?.joined, isFalse);
+        await receive(
+          "<message type='groupchat' from='$room'><subject>Topic</subject></message>",
+        );
+        expect((await joining).get<bool>(), isTrue);
+        final state = await manager.getRoomState(room);
+        expect(state?.joined, isTrue);
+        expect(state?.members['me']?.role, Role.participant);
+        await receive(oldPresence);
+        expect(await manager.getRoomState(room), isNull);
+      },
+    );
+  }
+
   for (final resume in [true, false]) {
     test(
       '${resume ? 'resumed' : 'new'} room confirms self-presence without a subject',

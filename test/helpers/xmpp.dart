@@ -61,7 +61,10 @@ StanzaExpectation bindExchange(String bare) => StanzaExpectation(
   adjustId: true,
 );
 
-List<ExpectationBase> buildAuthenticatedPlay(ConnectionSettings settings) {
+List<ExpectationBase> buildAuthenticatedPlay(
+  ConnectionSettings settings, {
+  bool sm = false,
+}) {
   final plain = base64.encode(
     utf8.encode('\u0000${settings.jid.local}\u0000${settings.password}'),
   );
@@ -99,6 +102,7 @@ List<ExpectationBase> buildAuthenticatedPlay(ConnectionSettings settings) {
       <required/>
     </bind>
     <ver xmlns='urn:xmpp:features:rosterver'/>
+    ${sm ? '<sm xmlns="urn:xmpp:sm:3"/>' : ''}
   </stream:features>
 ''',
     ),
