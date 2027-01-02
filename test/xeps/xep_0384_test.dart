@@ -3,6 +3,7 @@ import 'package:omemo_dart/omemo_dart.dart';
 import 'package:test/test.dart';
 
 import 'package:moxxmpp/moxxmpp.dart';
+import '../helpers/manager.dart';
 import '../helpers/xmpp.dart';
 
 class _Socket extends StubTCPSocket {
@@ -172,6 +173,47 @@ void main() {
     await pumpEventQueue();
     expect(socket.messages, [sent, sent]);
     expect(sm.state.c2s, 1);
+  });
+
+  test('classic groupchat opens with a MUC item before presence', () async {
+    final bob = await registerPair();
+    await connection.sendStanza(details);
+    final sent = Stanza.fromXMLNode(XMLNode.fromString(socket.messages.single));
+    final receiver = OmemoManager(
+      () async => AxolotlOmemoManager(
+        bob,
+        fetchDeviceList: (_) async => null,
+        fetchBundle: (_, _) async => null,
+      ),
+      (_, _) async => false,
+    );
+    await TestingManagerHolder().register([receiver, MUCManager()]);
+    final handler = receiver.getIncomingPreStanzaHandlers().singleWhere(
+      (h) => h.stanzaTag == 'message',
+    );
+    Future<StanzaHandlerData> deliver(List<XMLNode> extra) {
+      final stanza = sent.copyWith(
+        from: 'room@conference.test/alice',
+        type: 'groupchat',
+        children: [...sent.children, ...extra],
+      );
+      return handler.callback(
+        stanza,
+        StanzaHandlerData(false, false, stanza, TypedMap()),
+      );
+    }
+
+    final item = XMLNode.fromString(
+      "<x xmlns='$mucUserXmlns'><item jid='alice@example.org/mobile'/></x>",
+    );
+    expect((await deliver([])).encryptionError, isA<UnknownOmemoError>());
+    expect(
+      (await deliver([item, item])).encryptionError,
+      isA<UnknownOmemoError>(),
+    );
+    final opened = await deliver([item]);
+    expect(opened.encryptionError, isNull);
+    expect(opened.stanza.firstTag('body')?.innerText(), 'private text');
   });
 
   test('numeric prekey opens the body without logging the plaintext', () async {

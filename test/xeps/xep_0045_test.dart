@@ -11,6 +11,53 @@ import '../helpers/xmpp.dart';
 void main() {
   initLogger();
 
+  test('groupchat identities distinguish current and past occupants', () async {
+    final room = JID.fromString('room@conference.test');
+    final muc = MUCManager();
+    await muc.prepareRoomList([(room, 'me')]);
+    final alice = JID.fromString('alice@example.org');
+    final bob = JID.fromString('bob@example.org');
+    final state = (await muc.getRoomState(room))!..joined = true;
+    state.members['nick'] = RoomMember(
+      'nick',
+      Affiliation.member,
+      Role.participant,
+      realJid: alice,
+      occupantId: 'alice-id',
+    );
+
+    Future<JID?> resolve(String items, {bool live = true, String? id}) =>
+        resolveMucMessageSender(
+          Stanza.message(
+            from: '$room/nick',
+            type: 'groupchat',
+            children: [
+              XMLNode.fromString("<x xmlns='$mucUserXmlns'>$items</x>"),
+              if (id != null) OccupantIdData(id).toXML(),
+            ],
+          ),
+          muc,
+          live: live,
+        );
+    expect(await resolve(''), alice);
+    expect(await resolve("<item jid='$alice/phone'/>"), alice);
+    expect(await resolve("<item jid='$bob'/>"), isNull);
+    expect(await resolve("<item jid='$bob'/>", live: false), bob);
+    expect(await resolve('', live: false), isNull);
+    expect(await resolve('', live: false, id: 'alice-id'), alice);
+    expect(await resolve('', live: false, id: 'other-id'), isNull);
+    expect(await resolve('', id: 'other-id'), isNull);
+    for (final items in [
+      "<item jid='@example.org'/>",
+      "<item jid='example.org'/>",
+      "<item jid='$room/nick'/>",
+      "<item jid='$alice'/><item jid='$bob'/>",
+      "<item xmlns='urn:other' jid='$alice'/>",
+    ]) {
+      expect(await resolve(items), isNull, reason: items);
+    }
+  });
+
   test('occupant id is a unique child, never the stanza id', () async {
     final handler = OccupantIdManager().getIncomingStanzaHandlers().single;
     for (final ids in [

@@ -22,6 +22,7 @@ import 'package:moxxmpp/src/xeps/xep_0045/events.dart';
 import 'package:moxxmpp/src/xeps/xep_0045/invitation.dart';
 import 'package:moxxmpp/src/xeps/xep_0045/status_codes.dart';
 import 'package:moxxmpp/src/xeps/xep_0045/types.dart';
+import 'package:moxxmpp/src/xeps/xep_0297.dart';
 import 'package:moxxmpp/src/xeps/xep_0359.dart';
 import 'package:moxxmpp/src/xeps/xep_0421.dart';
 
@@ -653,13 +654,56 @@ class MUCManager extends XmppManagerBase {
   }
 }
 
+/// Resolve an occupant, never the room itself, as a group message's sender.
+/// Only use a current nickname for history if XEP-0421 confirms the occupant.
+Future<JID?> resolveMucMessageSender(
+  Stanza message,
+  MUCManager? muc, {
+  required bool live,
+}) async {
+  final from = forwardedAddress(message.from);
+  if (message.type != 'groupchat' || from == null || !from.isFull()) {
+    return null;
+  }
+  final users = message.findTags('x', xmlns: mucUserXmlns);
+  if (users.length > 1) return null;
+  JID? reported;
+  if (users.isNotEmpty) {
+    final items = users.single.findTags('item');
+    if (items.length > 1) return null;
+    if (items.isNotEmpty && items.single.attributes.containsKey('jid')) {
+      final item = items.single;
+      if (item.xmlns != null && item.xmlns != mucUserXmlns) return null;
+      reported = _realJidOf(item);
+      if (reported == null ||
+          reported.local.isEmpty ||
+          reported.bareCompare(from)) {
+        return null;
+      }
+    }
+  }
+  if (!live && reported != null) return reported;
+  final room = await muc?.getRoomState(from.toBare());
+  final member = room?.members[from.resource];
+  final cached = member?.realJid?.toBare();
+  if (cached == null) return reported;
+  if (cached.local.isEmpty || cached.bareCompare(from)) return null;
+  final occupantId = OccupantIdData.parse(message)?.id;
+  final cachedId = member?.occupantId;
+  if (!live && (occupantId == null || cachedId == null)) return null;
+  // Do not start a session for either identity on conflicting live evidence.
+  if (occupantId != null && cachedId != null && occupantId != cachedId) {
+    return null;
+  }
+  if (reported != null && reported != cached) return null;
+  return cached;
+}
+
 /// Real bare JID from a MUC `<item jid='…'/>`, or null when withheld.
 JID? _realJidOf(XMLNode item) {
   final raw = item.attributes['jid'];
-  if (raw is! String || raw.isEmpty) return null;
-  try {
-    return JID.fromString(raw).toBare();
-  } catch (_) {
-    return null;
-  }
+  if (raw is! String) return null;
+  final jid = forwardedAddress(raw.trim())?.toBare();
+  if (jid == null || jid.toString().contains(RegExp(r'\s'))) return null;
+  return jid;
 }

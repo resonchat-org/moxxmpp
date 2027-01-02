@@ -22,6 +22,7 @@ import 'package:moxxmpp/src/xeps/xep_0045/xep_0045.dart';
 import 'package:moxxmpp/src/xeps/xep_0060/errors.dart';
 import 'package:moxxmpp/src/xeps/xep_0060/xep_0060.dart';
 import 'package:moxxmpp/src/xeps/xep_0280.dart';
+import 'package:moxxmpp/src/xeps/xep_0313.dart';
 import 'package:moxxmpp/src/xeps/xep_0334.dart';
 import 'package:moxxmpp/src/xeps/xep_0380.dart';
 import 'package:moxxmpp/src/xeps/xep_0384/errors.dart';
@@ -405,29 +406,23 @@ class OmemoManager extends XmppManagerBase {
     if (stanza.from == null) return state;
 
     final encrypted = stanza.firstTag('encrypted', xmlns: emeOmemo)!;
-    final fromFull = JID.fromString(stanza.from!);
-    // Conversations MessageParser: groupchat OMEMO uses the occupant's real
-    // JID as the ratchet peer, never the bare room address. Anonymous rooms
-    // have no real JID → drop (cannot open).
-    String bareSender;
+    final String bareSender;
     if (stanza.type == 'groupchat') {
       final muc = getAttributes().getManagerById<MUCManager>(mucManager);
-      final nick = fromFull.resource;
-      final room = await muc?.getRoomState(fromFull.toBare());
-      final real = (nick.isEmpty ? null : room?.members[nick]?.realJid)
-          ?.toBare();
+      final real = await resolveMucMessageSender(
+        stanza,
+        muc,
+        live: messageDeliveryTime(state).live,
+      );
       if (real == null) {
-        logger.finest(
-          'OMEMO groupchat from anonymous occupant ${stanza.from}; '
-          'cannot decrypt',
-        );
+        logger.finest('OMEMO groupchat sender unresolved; cannot decrypt');
         return state
           ..encrypted = true
           ..encryptionError = UnknownOmemoError();
       }
       bareSender = real.toString();
     } else {
-      bareSender = fromFull.toBare().toString();
+      bareSender = JID.fromString(stanza.from!).toBare().toString();
     }
     final header = encrypted.firstTag('header');
     final sid = int.tryParse('${header?.attributes['sid']}');

@@ -65,6 +65,28 @@ class MAMData extends StanzaHandlerExtension {
   final DelayedDeliveryData delay;
 }
 
+/// Pre-handlers run after MAM unwrapping but before XEP-0203 normally runs.
+/// A missing or malformed delay stamp does not turn history into live traffic.
+({bool live, DateTime? timestamp}) messageDeliveryTime(
+  StanzaHandlerData state,
+) {
+  final archive = state.extensions.get<MAMData>();
+  final delayed = state.extensions.get<DelayedDeliveryData>();
+  final marker = state.extensions.get<DelayedMessage>();
+  final raw = state.stanza.firstTag('delay', xmlns: delayedDeliveryXmlns);
+  final timestamp =
+      archive?.delay.timestamp ??
+      delayed?.timestamp ??
+      marker?.timestamp ??
+      (raw == null
+          ? null
+          : DateTime.tryParse(raw.attributes['stamp'] as String? ?? ''));
+  return (
+    live: timestamp == null && marker == null && raw == null,
+    timestamp: timestamp,
+  );
+}
+
 class _PendingQuery {
   _PendingQuery({this.peer, this.onResult});
 
